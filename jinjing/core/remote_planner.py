@@ -91,7 +91,9 @@ def _condense_observations(observations: list[dict]) -> list[dict]:
 def build_messages(view: dict[str, Any]) -> tuple[str, str]:
     """把 Investigator 给的 view 压成远程模型能吃的 system+user 文本。"""
     available = view.get("available_tools", [])
-    allowed = [item.get("name") for item in available] + ["FINISH"]
+    allowed = [item.get("name") for item in available]
+    if "FINISH" not in allowed:
+        allowed.append("FINISH")  # view 里通常已包含，避免重复
     specs = [{key: item.get(key) for key in ("name", "description", "input", "side_effect")}
              for item in available]
     compact = {
