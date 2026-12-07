@@ -78,6 +78,13 @@ $env:URL_PROBE_PROVIDER = "threatbook"
 $env:THREATBOOK_API_KEY = "…"
 ```
 
+## 风险研判：规则 + 模型并列
+
+- 规则等级来自 `jinjing/intake/rules.py` 的 4 条确定性正则，可复现、可解释。
+- 规则未命中时，`jinjing/core/risk.py` 会再让模型在**脱敏后的事实**上做一次结构化研判（`model_risk`），输出 `level / rationale / evidence_ids / confidence`。
+- 两者在报告与 `/chat` 结果卡上**并列展示**，模型结论明确标注"不是规则命中，也不能替代人工确认"。
+- 模型未配置或调用失败时返回 `UNKNOWN`，不影响调查主流程。
+
 ## 上下文与运行时护栏
 
 - **上下文压缩**（`jinjing/core/context.py`）：最近 3 条工具观察原样进入 Planner 输入，更早的按工具聚合成摘要；被后续成功覆盖的错误标记为 `superseded`，只计数、不再进入上下文。facts 最多 8 条、摘要 600 字、总预算 4000 字符（`JINJING_CONTEXT_CHARS`）。压缩是确定性的，不调用模型。

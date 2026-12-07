@@ -243,6 +243,16 @@ async function send() {
   try {
     let data;
     if (needInput && caseId) {
+      // 补问：给上一张结论卡打"已补充"标记，避免看起来回答被忽略
+      const cards = feed.querySelectorAll('.card');
+      const lastCard = cards[cards.length - 1];
+      if (lastCard && !lastCard.querySelector('.answered')) {
+        const tag = document.createElement('div');
+        tag.className = 'answered';
+        tag.style.cssText = 'margin-top:8px;color:var(--ok);font-size:12.5px';
+        tag.textContent = '已补充事实，正在重新调查…';
+        lastCard.appendChild(tag);
+      }
       // 补问：把这句话作为事实追加到案件，再续跑同一个 Checkpoint
       const r = await fetch(`/api/cases/${caseId}/reply`, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text})
@@ -295,6 +305,10 @@ async function renderResult(id, shell) {
   const level = (risk.level || 'UNKNOWN').toUpperCase();
   const cls = level === 'HIGH' || level === 'CRITICAL' ? 'high' : level === 'MEDIUM' ? 'medium' : level === 'LOW' ? 'low' : '';
   const question = report.open_question;
+  const modelRisk = report.model_risk || null;
+  const modelLevel = (modelRisk?.level || '').toUpperCase();
+  const mcls = modelLevel === 'HIGH' || modelLevel === 'CRITICAL' ? 'high'
+             : modelLevel === 'MEDIUM' ? 'medium' : modelLevel === 'LOW' ? 'low' : '';
 
   if (question) needInput = true;
 
@@ -304,7 +318,14 @@ async function renderResult(id, shell) {
   card.innerHTML = `
     <div class="card">
       <h4>调查结论</h4>
-      <div class="risk">风险等级 <span class="badge ${cls}">${esc(level)}</span></div>
+      <div class="risk">规则等级 <span class="badge ${cls}">${esc(level)}</span></div>
+      ${modelRisk ? `<div class="risk" style="margin-top:8px">模型评估
+          <span class="badge ${mcls}">${esc(modelLevel || 'UNKNOWN')}</span>
+          <span style="color:var(--muted);font-size:12px">置信度 ${esc(modelRisk.confidence || 'low')}</span>
+        </div>
+        <p style="color:#374151;font-size:13.5px;margin:6px 0 0">${esc(modelRisk.rationale || '')}</p>
+        ${(modelRisk.evidence_ids || []).length ? `<div class="kv" style="margin-top:6px">依据 <b>${esc(modelRisk.evidence_ids.join('、'))}</b></div>` : ''}
+        <div class="kv" style="margin-top:6px;font-size:12px">模型的补充判断，不是规则命中，也不能替代人工确认。</div>` : ''}
       <div class="kv" style="margin-top:10px">
         <span>状态 <b>${esc(report.status || '—')}</b></span>
         <span>规划 <b>${m.planner_calls ?? 0}</b> 次</span>
@@ -313,7 +334,7 @@ async function renderResult(id, shell) {
       </div>
       ${hits.length ? `<ul class="hits">${hits.slice(0,4).map(h =>
         `<li>${esc(h.label || h.rule || h.reason || '规则命中')} <span style="color:var(--muted)">(${(h.evidence_ids||[]).join(', ')})</span></li>`).join('')}</ul>`
-        : `<p style="color:var(--muted);font-size:13.5px;margin:8px 0 0">没有命中确定性规则；这不等于线索安全。</p>`}
+        : `<p style="color:var(--muted);font-size:13.5px;margin:8px 0 0">规则未命中${modelRisk && modelLevel && modelLevel !== 'UNKNOWN' ? `；模型评估为 ${esc(modelLevel)}（补充判断）` : '，这不等于线索安全'}。</p>`}
       ${question ? `<p style="margin:12px 0 0;padding:10px 12px;background:var(--accent-soft);border-radius:10px">
         需要你补充：<b>${esc(question)}</b><br><span style="color:var(--muted);font-size:13px">直接在下面回复即可，案件会从断点继续。</span></p>` : ''}
       <div class="actions">

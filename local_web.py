@@ -304,6 +304,16 @@ def _perform_investigation(case_id: str, job_id: str | None = None,
             report = agent.run(manifest, cancel_event=cancel_event)
         finally:
             agent.progress_callback = None
+    try:
+        # 规则只覆盖固定话术；再让模型在已脱敏事实上做一次研判，和规则等级并列展示。
+        from jinjing.core.risk import assess_manifest_risk
+        report["model_risk"] = assess_manifest_risk(
+            manifest, report.get("fraud_risk", {}).get("level"))
+    except Exception:  # noqa: BLE001 - 模型研判失败不能影响已完成的调查
+        app.logger.exception("Model risk assessment failed")
+        report["model_risk"] = {"level": "UNKNOWN", "rationale": "模型研判失败",
+                                "confidence": "low", "evidence_ids": [],
+                                "limitations": ["模型研判失败，仅保留规则等级"]}
     (BASE_DIR / case_id / "investigation.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
