@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from ..intake.cases import BASE_DIR
 from ..intake.privacy import assert_redacted
 from ..tools.tool_registry import InvestigationTool, default_tool_registry
+from ..tools.investigation_tools import check_evidence_gaps
 from .context import compact_state
 
 
@@ -408,6 +409,9 @@ class Investigator:
                     "planner_latency_ms": state.get("planner_latency_ms", 0) + elapsed_ms,
                     "observations": state.get("observations", []) + [{
                         "tool": "planner", "status": "PII_BLOCKED"}]}
+        if item.get("action") == "ASK_USER":
+            # 模型容易复读上一轮问题；用确定性的缺口检查重新生成问题，已问过的不再问。
+            item = self._refine_question(state, item)
         decisions = state.get("decisions", []) + [item]
         event = {"kind": "plan", "action": item["action"], "query": item["query"],
                  "hypothesis": item["hypothesis"], "reason": item["reason"],
@@ -421,6 +425,34 @@ class Investigator:
         return {"decisions": decisions, "pending": item, "trace": trace,
                 "planner_calls": planner_calls,
                 "planner_latency_ms": state.get("planner_latency_ms", 0) + elapsed_ms}
+
+    @staticmethod
+    def _normalize_question(text: str) -> str:
+        """归一化问题文本，用于判断"是不是同一个问题"。"""
+        return re.sub(r"[\s，。？！?,.!；;：:、]+", "", text or "")
+
+    def _refine_question(self, state: InvestigationState, item: dict[str, Any]) -> dict[str, Any]:
+        """用缺口检查替换模型复读的问题；没有新问题可问时直接收尾。
+
+        为什么靠代码而不是提示词：模型复读是概率行为，提示词只能降低概率；
+        缺口检查是确定性的，事实补全后问题集合会自然收缩，从机制上避免"答了还问"。
+        """
+        asked = {self._normalize_question(d.get("query", ""))
+                 for d in state.get("decisions", []) if d.get("action") == "ASK_USER"}
+        if self._normalize_question(item.get("query", "")) not in asked:
+            return item  # 首次提问/新问题，保留模型的原话
+        gaps = check_evidence_gaps(state.get("facts", []), state.get("media_type", "text"))
+        fresh = [q for q in gaps.get("suggested_questions", [])
+                 if self._normalize_question(q) not in asked]
+        if fresh:
+            updated = dict(item)
+            updated["query"] = fresh[0]
+            updated["reason"] = (item.get("reason", "") + "（问题由缺口检查生成）").strip()
+            return updated
+        if asked:
+            return {**item, "action": "FINISH", "query": "",
+                    "reason": "关键事实已覆盖，停止追问并生成报告"}
+        return item
 
     def _notify(self, event: dict[str, Any]) -> None:
         """把事件深拷贝后交给进度回调，避免回调修改已进入 state 的 trace。"""

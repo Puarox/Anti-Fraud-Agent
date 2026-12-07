@@ -22,6 +22,7 @@ from jinjing.boundary.url_sandbox import submit_urlscan_private
 
 
 app = Flask(__name__)
+APP_BUILD = "2026-12-07.2"  # 用于确认浏览器看到的是新代码，而不是旧进程
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 _agent = None
 _agent_lock = threading.Lock()
@@ -379,7 +380,7 @@ def investigate_job(case_id):
 
 @app.get("/chat")
 def chat():
-    return render_template("chat.html")
+    return render_template("chat.html", build=APP_BUILD)
 
 
 @app.get("/api/cases/<case_id>/report.json")
