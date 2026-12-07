@@ -1,9 +1,14 @@
-"""Extensible registry for tools that the investigation planner may dispatch."""
+"""可扩展的工具注册表：只定义“规划器可选什么、可用条件与执行契约”。
+
+边界：本模块只做注册与薄适配，具体业务逻辑在各 handler 模块
+（investigation_tools / response_tools / review_queue / url_check 等）里；
+这里不新增业务规则，也不直接改变案件状态。
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Callable
 
 from .investigation_tools import build_evidence_timeline, check_evidence_gaps, verify_evidence_chain
 from .related_media import find_related_videos
@@ -15,20 +20,37 @@ from ..boundary.url_sandbox import static_preflight
 
 @dataclass(frozen=True)
 class InvestigationTool:
+    """一个受控工具的静态契约。
+
+    字段用途：
+      * name/description/input：暴露给规划器的“叫什么、做什么、要什么输入”；
+      * side_effect：read_only / local_compute / local_write 等，供调用方审计副作用；
+      * available：基于当前 state 判断本轮是否允许选择该工具；
+      * execute：真正执行，接收 (state, decision)，返回统一回执 dict；
+      * summarize：把执行回执压成一行摘要与要点列表，供 trace/UI 展示。
+    """
+
     name: str
     description: str
     input: str
     side_effect: str
-    available: Callable[[dict], bool]
-    execute: Callable[[dict, dict], dict]
-    summarize: Callable[[dict], tuple[str, list[str]]]
+    available: Callable[[dict[str, Any]], bool]
+    execute: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
+    summarize: Callable[[dict[str, Any]], tuple[str, list[str]]]
 
-    def planner_spec(self) -> dict:
+    def planner_spec(self) -> dict[str, Any]:
+        """只暴露规划器需要的四个字段。
+
+        输入：无。输出：name/description/input/side_effect 组成的 dict。
+        执行函数、可用性判断和摘要函数属于运行时实现细节；放进 prompt 既浪费
+        上下文，也会诱导模型讨论“工具怎么实现”而不是“下一步查什么”。
+        """
         return {"name": self.name, "description": self.description,
                 "input": self.input, "side_effect": self.side_effect}
 
 
-def _knowledge(state: dict, decision: dict) -> dict:
+def _knowledge(state: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any]:
+    """检索已复核知识：优先混合 RAG，失败时回退 BM25；返回统一工具回执。"""
     from .retrieval import get_knowledge
 
     query = decision.get("query", "").strip() or " ".join(
@@ -52,7 +74,8 @@ def _knowledge(state: dict, decision: dict) -> dict:
                             if result.get("mode") == "BM25_ONLY" else [])}
 
 
-def _check_url(state: dict, decision: dict) -> dict:
+def _check_url(state: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any]:
+    """核验案件中真实出现过的 URL；未观察到的 URL 直接拒绝，避免规划器凭空访问。"""
     url = decision.get("query", "").strip()
     if url not in state.get("known_urls", []):
         return {"status": "ERROR", "error_code": "UNOBSERVED_URL",
@@ -67,7 +90,8 @@ def _check_url(state: dict, decision: dict) -> dict:
             "limitations": [result.get("note", "No live reputation source queried")]}
 
 
-def _forensics(state: dict, _decision: dict) -> dict:
+def _forensics(state: dict[str, Any], _decision: dict[str, Any]) -> dict[str, Any]:
+    """按需检查本地媒体来源与质量；找不到源文件时沿用已注入的取证观察。"""
     from ..intake.cases import BASE_DIR
     from ..intake.forensics import inspect_media
 
@@ -88,7 +112,8 @@ def _forensics(state: dict, _decision: dict) -> dict:
             "limitations": ["experimental_scores_are_not_authenticity_verdicts"]}
 
 
-def _timeline(state: dict, _decision: dict) -> dict:
+def _timeline(state: dict[str, Any], _decision: dict[str, Any]) -> dict[str, Any]:
+    """按媒体时间或入案顺序整理证据时间线。"""
     result = build_evidence_timeline(state.get("facts", []))
     return {"status": "HIT", "source": "case_evidence_manifest",
             "source_version": "evidence-timeline-v1", "result": result,
@@ -96,7 +121,8 @@ def _timeline(state: dict, _decision: dict) -> dict:
                              if item.get("evidence_id")], "limitations": result["limitations"]}
 
 
-def _gaps(state: dict, _decision: dict) -> dict:
+def _gaps(state: dict[str, Any], _decision: dict[str, Any]) -> dict[str, Any]:
+    """找出尚未被提及的关键事实，只生成补问建议，不把“缺失”当成否定结论。"""
     result = check_evidence_gaps(state.get("facts", []), state.get("media_type", "text"))
     return {"status": "HIT", "source": "case_evidence_manifest",
             "source_version": "evidence-gaps-v1", "result": result,
@@ -104,7 +130,8 @@ def _gaps(state: dict, _decision: dict) -> dict:
                              if item.get("evidence_id")], "limitations": result["limitations"]}
 
 
-def _evidence_chain(state: dict, _decision: dict) -> dict:
+def _evidence_chain(state: dict[str, Any], _decision: dict[str, Any]) -> dict[str, Any]:
+    """检查事实、规则和观察里的证据编号是否都能在案件或知识库中解析。"""
     from .retrieval import get_knowledge
 
     valid_ids = {f"kb_{doc['doc_id']}" for doc in get_knowledge().docs}
@@ -116,14 +143,16 @@ def _evidence_chain(state: dict, _decision: dict) -> dict:
                              if item.get("evidence_id")], "limitations": [result["meaning"]]}
 
 
-def _playbook(state: dict, _decision: dict) -> dict:
+def _playbook(state: dict[str, Any], _decision: dict[str, Any]) -> dict[str, Any]:
+    """按案件信号返回带官方出处的条件式止损建议。"""
     result = build_response_playbook(state.get("facts", []))
     return {"status": "HIT", "source": "curated_official_response_guidance",
             "source_version": "response-playbook-v1", "result": result,
             "evidence_ids": result["matched_case_evidence_ids"], "limitations": [result["notice"]]}
 
 
-def _reporting(state: dict, _decision: dict) -> dict:
+def _reporting(state: dict[str, Any], _decision: dict[str, Any]) -> dict[str, Any]:
+    """整理联系银行/报警前已有的案件材料与仍待补充的细节。"""
     checked_urls = [item.get("result", {}) for item in state.get("observations", [])
                     if item.get("tool") == "CHECK_URL" and item.get("result")]
     result = prepare_reporting_checklist(state.get("facts", []), state.get("rules", {}),
@@ -134,7 +163,8 @@ def _reporting(state: dict, _decision: dict) -> dict:
                              if item.get("evidence_id")], "limitations": [result["notice"]]}
 
 
-def _related_videos(state: dict, _decision: dict) -> dict:
+def _related_videos(state: dict[str, Any], _decision: dict[str, Any]) -> dict[str, Any]:
+    """按精确哈希与 OCR/ASR 重合度检索本机历史视频。"""
     result = find_related_videos(state["case_id"])
     return {"status": "HIT" if result["matches"] else "MISS",
             "source": "local_case_manifests", "source_version": "related-video-v1",
@@ -144,7 +174,8 @@ def _related_videos(state: dict, _decision: dict) -> dict:
             "limitations": result["limitations"]}
 
 
-def _understand_video(state: dict, decision: dict) -> dict:
+def _understand_video(state: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any]:
+    """基于本机 OCR/ASR 时间线回答视频问题；未配置视觉后端时不猜画面语义。"""
     from ..agents.video_analyst import VideoAnalyst
 
     result = VideoAnalyst().ask(state["case_id"], decision.get("query", ""))
@@ -156,7 +187,8 @@ def _understand_video(state: dict, decision: dict) -> dict:
             "limitations": result.get("limitations", [])}
 
 
-def _video_summary(observation: dict) -> tuple[str, list[str]]:
+def _video_summary(observation: dict[str, Any]) -> tuple[str, list[str]]:
+    """把视频问答回执压成“状态 + 片段数 + 时间跨度”的一行摘要。"""
     result = observation.get("result") or {}
     status = result.get("status", observation.get("status", "UNKNOWN"))
     segments = result.get("segments") or []
@@ -169,7 +201,8 @@ def _video_summary(observation: dict) -> tuple[str, list[str]]:
             [str(segment.get("text", ""))[:40] for segment in segments[:3]])
 
 
-def _review_ticket(state: dict, decision: dict) -> dict:
+def _review_ticket(state: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any]:
+    """建立或复用本地人工复核工单；建单只代表已入队，不代表人工已受理。"""
     priority = "URGENT" if state.get("rules", {}).get("level") == "CRITICAL" else "HIGH"
     evidence_ids = [fact.get("evidence_id") for fact in state.get("facts", []) if fact.get("evidence_id")]
     hit_reasons = [hit.get("rule_id", "") for hit in state.get("rules", {}).get("hits", [])]
@@ -184,12 +217,20 @@ def _review_ticket(state: dict, decision: dict) -> dict:
             "limitations": ["工单已建立不代表人工已经受理或完成复核。"]}
 
 
-def _summary(text: str, items: Callable[[dict], list[str]] | None = None):
+def _summary(text: str, items: Callable[[dict[str, Any]], list[str]] | None = None
+             ) -> Callable[[dict[str, Any]], tuple[str, list[str]]]:
+    """构造一个固定摘要文本的 summarize 函数，可选从回执里提取要点列表。"""
     return lambda result: (text, items(result) if items else [])
 
 
 def default_tool_registry() -> dict[str, InvestigationTool]:
-    """Return built-in tools; callers may pass additional tools to Investigator."""
+    """返回内置工具表；调用方可另传工具给 Investigator 扩展注册表。
+
+    输入：无。输出：name -> InvestigationTool 的新 dict（每次调用互不共享）。
+    失败模式：不抛异常；单个工具的可用性由 available 在运行时判定。
+    """
+    # available 只判断“当前 state 是否具备执行前提”（如是否有事实、是否有媒体），
+    # 不做风险结论；返回 False 的工具会在规划阶段被过滤，模型看不到它。
     return {
         "SEARCH_KNOWLEDGE": InvestigationTool(
             "SEARCH_KNOWLEDGE", "Search reviewed anti-fraud guidance using hybrid keyword and vector retrieval.",

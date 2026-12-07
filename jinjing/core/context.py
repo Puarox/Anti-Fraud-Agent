@@ -12,12 +12,19 @@ prompt 越长，既慢又容易淹没关键线索；而真正重要的通常只�
   * 摘要有字符上限，超出时按“最近优先”丢弃较早的工具行；
   * facts 只保留最近 8 条，每条最多 120 字；
   * 最后按 JINJING_CONTEXT_CHARS（默认 4000）截断总上下文。
+
+边界：这里只负责“压缩展示”，不决定动作、不新增事实，也不调用模型；
+真正的决策仍由 Planner 基于压缩后的 view 做出。
 """
 
 from __future__ import annotations
 
 import json
 import os
+from typing import TYPE_CHECKING, Any, TypedDict
+
+if TYPE_CHECKING:  # 仅类型检查时导入，避免 context <-> agent 的运行时循环依赖
+    from .agent import InvestigationState
 
 RECENT_KEEP = 3
 MAX_FACTS = 8
@@ -26,6 +33,24 @@ NOTES_CHARS = 600
 DEFAULT_CONTEXT_CHARS = 4000
 ERROR_STATUSES = {"ERROR", "DUPLICATE_BLOCKED"}
 SUCCESS_STATUSES = {"HIT", "UNKNOWN"}
+
+
+class ContextStats(TypedDict):
+    """压缩统计，供报告 metrics.context 原样引用。"""
+
+    total_observations: int
+    compacted: int
+    superseded: int
+    context_chars: int
+
+
+class CompactedView(TypedDict):
+    """`compact_state` 的返回结构；键名是 Planner 视图的公开契约，不可增删。"""
+
+    facts: list[dict[str, Any]]
+    recent_observations: list[dict[str, Any]]
+    context_notes: str
+    stats: ContextStats
 
 
 def _env_int(name: str, default: int) -> int:
@@ -38,17 +63,18 @@ def _env_int(name: str, default: int) -> int:
 
 
 def _truncate(text: str, limit: int) -> str:
+    """硬截断到 limit 个字符；limit <= 0 时返回空串。"""
     return text if len(text) <= limit else text[:limit]
 
 
-def _facts_view(facts: list[dict]) -> list[dict]:
+def _facts_view(facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """只保留最近 8 条事实，并截断单条文本，避免长证据撑爆上下文。"""
     return [{"evidence_id": fact.get("evidence_id"),
              "text": _truncate(str(fact.get("text", "")), FACT_CHARS)}
             for fact in facts[-MAX_FACTS:]]
 
 
-def _superseded_flags(observations: list[dict], older_count: int) -> list[bool]:
+def _superseded_flags(observations: list[dict[str, Any]], older_count: int) -> list[bool]:
     """标记较早的错误观察是否已被同工具后续成功结果覆盖。
 
     “覆盖”只认同工具的 HIT/UNKNOWN：工具换了就不能拿另一个工具的成功
@@ -60,13 +86,14 @@ def _superseded_flags(observations: list[dict], older_count: int) -> list[bool]:
         if observation.get("status") not in ERROR_STATUSES:
             continue
         tool = observation.get("tool")
+        # 只在“同一工具”后续成功时算覆盖；别的工具成功不能替它背书。
         if any(later.get("tool") == tool and later.get("status") in SUCCESS_STATUSES
                for later in observations[index + 1:]):
             flags[index] = True
     return flags
 
 
-def _tool_line(tool: str, group: list[tuple[int, dict]],
+def _tool_line(tool: str, group: list[tuple[int, dict[str, Any]]],
                superseded: list[bool]) -> tuple[str, int]:
     """把一个工具的多条旧观察压成一行；返回（文本，覆盖的观察条数）。"""
     latest_status = group[-1][1].get("status", "UNKNOWN")
@@ -125,7 +152,7 @@ def _fit_notes(entries: list[tuple[str, int]], limit: int) -> str:
     return text
 
 
-def _notes_view(older: list[dict], superseded: list[bool]) -> str:
+def _notes_view(older: list[dict[str, Any]], superseded: list[bool]) -> str:
     """按工具聚合旧观察，最近活跃的工具排在前，便于预算不足时先丢最旧的。"""
     groups: dict[str, list[tuple[int, dict]]] = {}
     for index, observation in enumerate(older):
@@ -138,15 +165,21 @@ def _notes_view(older: list[dict], superseded: list[bool]) -> str:
     return _fit_notes(ordered, NOTES_CHARS)
 
 
-def _context_chars(facts: list[dict], notes: str, recent: list[dict]) -> int:
+def _context_chars(facts: list[dict[str, Any]], notes: str,
+                   recent: list[dict[str, Any]]) -> int:
     """总上下文长度：facts/recent 按 JSON 计长，notes 按纯文本计长。"""
     return (len(json.dumps(facts, ensure_ascii=False))
             + len(notes)
             + len(json.dumps(recent, ensure_ascii=False)))
 
 
-def compact_state(state: dict) -> dict:
-    """把整案状态压成规划器视图。纯函数：同样的 state 得到同样的结果。"""
+def compact_state(state: InvestigationState) -> CompactedView:
+    """把整案状态压成规划器视图。纯函数：同样的 state 得到同样的结果。
+
+    输入：InvestigationState，只读取 facts / observations 等字段，不修改入参。
+    输出：含 facts、recent_observations、context_notes、stats 的 CompactedView。
+    失败模式：不抛异常；缺失字段按空列表处理，环境变量非法时回退默认上限。
+    """
     observations = list(state.get("observations") or [])
     recent = observations[-RECENT_KEEP:]
     older = observations[:-RECENT_KEEP]
@@ -155,15 +188,16 @@ def compact_state(state: dict) -> dict:
     facts = _facts_view(list(state.get("facts") or []))
 
     limit = _env_int("JINJING_CONTEXT_CHARS", DEFAULT_CONTEXT_CHARS)
-    # 总预算优先砍掉最旧的历史摘要，其次才是事实和最近观察的细节。
+    # 截断顺序固定为“先摘要 → 再事实 → 最后最近观察”：
+    # 旧摘要信息密度最低，最近观察是规划器做下一步判断的直接依据，应最后牺牲。
     if _context_chars(facts, notes, recent) > limit:
         base = (len(json.dumps(facts, ensure_ascii=False))
                 + len(json.dumps(recent, ensure_ascii=False)))
         notes = _truncate(notes, max(0, limit - base))
     while facts and _context_chars(facts, notes, recent) > limit:
-        facts.pop(0)
+        facts.pop(0)  # 从最旧的事实开始丢
     while recent and _context_chars(facts, notes, recent) > limit:
-        recent.pop(0)
+        recent.pop(0)  # 最后才动最近观察
     if notes and _context_chars(facts, notes, recent) > limit:
         overflow = _context_chars(facts, notes, recent) - limit
         notes = notes[:max(0, len(notes) - overflow)]

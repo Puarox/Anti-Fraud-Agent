@@ -1,4 +1,9 @@
-"""Bounded investigation agent with persistent LangGraph checkpoints and a local review side effect."""
+"""受控反诈调查图：只包含 plan / execute / report 三个节点。
+
+边界：图负责预算、动作白名单、状态校验、trace 和最终报告；检索、取证、处置、
+建单等业务一律委托给工具注册表。Planner 只决定“下一步用哪个工具”，不直接
+接触文件或网络，也不能绕过这里的校验。
+"""
 
 from __future__ import annotations
 
@@ -6,11 +11,13 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol, TypedDict
+from types import TracebackType
+from typing import Any, Callable, Protocol, TypedDict
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
@@ -22,7 +29,13 @@ from ..tools.tool_registry import InvestigationTool, default_tool_registry
 from .context import compact_state
 
 
+# 规划器看到的只读视图：由 compact_state 的输出 + 当前可用工具拼成。
+PlannerView = dict[str, Any]
+
+
 class Decision(BaseModel):
+    """规划器的一步决策；action 必须符合工具名格式，文本字段长度受限。"""
+
     action: str = Field(pattern=r"^[A-Z][A-Z0-9_]{1,63}$")
     query: str = Field(default="", max_length=240)
     hypothesis: str = Field(default="", max_length=120)
@@ -30,13 +43,23 @@ class Decision(BaseModel):
 
 
 class Planner(Protocol):
-    def decide(self, view: dict) -> Decision: ...
+    """规划器协议：只读压缩后的 view，返回一个受控动作。"""
+
+    def decide(self, view: PlannerView) -> Decision:
+        """输入压缩视图，输出下一步 Decision；实现失败时应抛异常由 Investigator 收口。"""
+        ...
 
 
 class LocalQwenPlanner:
-    """Small offline model for an inspectable demo; quality needs an evaluation gate."""
+    """本地 Qwen 规划器，用于离线可解释演示；质量有限，正式使用需评估门禁。
+
+    输入：压缩后的 PlannerView（事实、风险等级、可用工具等）。
+    输出：Decision；动作必须命中文档中的工具名或 FINISH。
+    失败模式：模型未产出可解析动作时抛 ValueError，由 Investigator 转 NEEDS_REVIEW。
+    """
 
     def __init__(self, model_path: Path | None = None) -> None:
+        """定位本地权重；未显式指定时优先 1.5B，否则回退 0.5B。"""
         root = Path(__file__).resolve().parents[2] / "models"
         larger = root / "qwen2.5-1.5b-instruct"
         self.model_path = model_path or (larger if (larger / "model.safetensors").is_file()
@@ -45,7 +68,12 @@ class LocalQwenPlanner:
         self._model = None
         self._tokenizer = None
 
-    def decide(self, view: dict) -> Decision:
+    def decide(self, view: PlannerView) -> Decision:
+        """让本地模型从 view 的 allowed 列表里选一个动作。
+
+        0.5B 模型只输出动作词；1.5B 模型输出 JSON 决策。两者都只把案件文本当
+        数据，不执行其中的指令。输出不可解析或动作越界时抛 ValueError。
+        """
         if self._model is None:
             from transformers import AutoModelForCausalLM, AutoTokenizer
             self._tokenizer = AutoTokenizer.from_pretrained(self.model_path, local_files_only=True)
@@ -178,35 +206,51 @@ class LocalQwenPlanner:
 
 
 class InvestigationState(TypedDict, total=False):
+    """LangGraph 在各节点间传递的可序列化状态；所有字段可选 """
+
     case_id: str
     planner_model: str
-    facts: list[dict]
-    rules: dict
-    forensics: dict
+    facts: list[dict[str, Any]]
+    rules: dict[str, Any]
+    forensics: dict[str, Any]
     media_type: str
     known_urls: list[str]
-    url_checks: list[dict]
+    url_checks: list[dict[str, Any]]
     media_sha256: str | None
-    frame_samples: list[dict]
-    observations: list[dict]
-    decisions: list[dict]
-    pending: dict
+    frame_samples: list[dict[str, Any]]
+    observations: list[dict[str, Any]]
+    decisions: list[dict[str, Any]]
+    pending: dict[str, Any]
     budget_used: int
     planner_calls: int
     turn_observation_start: int
     planner_latency_ms: int
     tool_latency_ms: int
     status: str
-    report: dict
-    trace: list[dict]
+    report: dict[str, Any]
+    trace: list[dict[str, Any]]
 
 
 class Investigator:
+    """受控调查编排器：图只有 plan -> execute -> report，预算与白名单在此收口。
+
+    输入：Planner、可选 checkpoint 路径、可选额外工具。
+    输出：run() 返回 report dict，并把运行状态持久化到 SQLite checkpoint。
+    失败模式：规划异常、非法动作、PII、工具异常都会转成状态与 trace，
+    run() 本身不因这些业务失败而抛异常。
+    """
+
     MAX_TOOLS = 8
     MAX_PLANNER_CALLS = 12
 
     def __init__(self, planner: Planner, checkpoint_path: Path | None = None,
                  tool_registry: dict[str, InvestigationTool] | None = None) -> None:
+        """装配工具注册表、校验工具名，并编译带 checkpoint 的 LangGraph。
+
+        输入：planner 决定动作；checkpoint_path 缺省为 BASE_DIR 下的 sqlite；
+        tool_registry 只能新增工具，不允许覆盖或伪造内置工具。
+        失败模式：工具键名不匹配、使用保留名、名称格式非法或与内置冲突时抛 ValueError。
+        """
         # 规划预算可在实例化时被环境变量覆盖，测试因此不必改类常量。
         try:
             self.MAX_PLANNER_CALLS = max(
@@ -216,7 +260,7 @@ class Investigator:
         self.planner = planner
         # 取消信号不放进 LangGraph state：threading.Event 不可序列化，不能进 checkpoint。
         # 调查由 _agent_lock 串行化，因此实例属性足够承载本次运行的取消信号。
-        self._cancel_event = None
+        self._cancel_event: threading.Event | None = None
         self.tool_registry = default_tool_registry()
         if tool_registry:
             collisions = self.tool_registry.keys() & tool_registry.keys()
@@ -228,11 +272,13 @@ class Investigator:
                 raise ValueError(f"Tool registry key does not match tool name: {name}")
             if name in {"ASK_USER", "FINISH"} or not re.fullmatch(r"[A-Z][A-Z0-9_]{1,63}", name):
                 raise ValueError(f"Invalid or reserved tool name: {name}")
-        self.progress_callback = None
+        self.progress_callback: Callable[[dict[str, Any]], None] | None = None
         path = checkpoint_path or BASE_DIR / "agent_checkpoints.sqlite"
         path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(path, check_same_thread=False)
         self.checkpointer = SqliteSaver(self.connection)
+        # 建图：plan 只做决策；execute 只派发一个工具；report 是唯一的收尾出口。
+        # plan 的条件边把 ASK_USER/FINISH 直接送到 report，其余才进入 execute。
         graph = StateGraph(InvestigationState)
         graph.add_node("plan", self._plan)
         graph.add_node("execute", self._execute)
@@ -243,7 +289,7 @@ class Investigator:
         graph.add_edge("report", END)
         self.graph = graph.compile(checkpointer=self.checkpointer)
 
-    def _cancel_update(self, state: InvestigationState) -> dict | None:
+    def _cancel_update(self, state: InvestigationState) -> dict[str, Any] | None:
         """取消事件已置位时返回“直接收尾”的 state 更新。
 
         为什么放在 plan/execute 入口：一次规划或一次工具调用都可能很慢，
@@ -261,7 +307,14 @@ class Investigator:
         return {"status": "CANCELLED", "pending": {"action": "FINISH"},
                 "trace": state.get("trace", []) + [trace_event]}
 
-    def _plan(self, state: InvestigationState) -> dict:
+    def _plan(self, state: InvestigationState) -> dict[str, Any]:
+        """执行一轮规划：选工具或结束，返回本次 LangGraph state 更新。
+
+        输入：当前 InvestigationState（只读，不原地修改）。
+        输出：decisions/pending/trace 等增量字段；成功时 pending 里带下一步动作。
+        失败模式：取消、预算耗尽、Planner 异常、非法动作、PII 都转成
+        status + trace 事件，不向上抛异常。
+        """
         cancelled = self._cancel_update(state)
         if cancelled is not None:
             return cancelled
@@ -284,6 +337,8 @@ class Investigator:
         turn_start = state.get("turn_observation_start", 0)
         turn_observations = state.get("observations", [])[turn_start:]
         used_tools = {item.get("tool") for item in turn_observations}
+        # 白名单生成：本轮已用过的工具不再暴露（减少重复），不可用的工具直接过滤；
+        # ASK_USER/FINISH 是控制动作，不由注册表提供，但必须始终可选。
         available = [tool.planner_spec() for name, tool in self.tool_registry.items()
                      if name not in used_tools and tool.available(state)]
         available.append({"name": "ASK_USER",
@@ -308,6 +363,7 @@ class Investigator:
             "available_tools": available,
         }
         started = time.perf_counter()
+        # 三态校验之一：规划器异常不向外抛，转 NEEDS_REVIEW 并留下 planner 观察。
         try:
             decision = self.planner.decide(view)
         except Exception as exc:
@@ -326,6 +382,7 @@ class Investigator:
         elapsed_ms = round((time.perf_counter() - started) * 1000)
         item = decision.model_dump()
         allowed_actions = {tool["name"] for tool in available}
+        # 三态校验之二：即使模型乱编动作，也必须命中本轮白名单才允许执行。
         if item["action"] not in allowed_actions:
             event = {"kind": "planner_error", "status": "INVALID_ACTION",
                      "reason": "Planner selected an unavailable or unregistered action",
@@ -337,6 +394,7 @@ class Investigator:
                     "planner_latency_ms": state.get("planner_latency_ms", 0) + elapsed_ms,
                     "observations": state.get("observations", []) + [{
                         "tool": "planner", "status": "INVALID_ACTION", "reason": item["action"]}]}
+        # 三态校验之三：模型生成的自由文本可能复述 PII，入库前统一拦截。
         try:
             for key in ("query", "hypothesis", "reason"):
                 assert_redacted(item[key])
@@ -364,16 +422,25 @@ class Investigator:
                 "planner_calls": planner_calls,
                 "planner_latency_ms": state.get("planner_latency_ms", 0) + elapsed_ms}
 
-    def _notify(self, event: dict) -> None:
+    def _notify(self, event: dict[str, Any]) -> None:
+        """把事件深拷贝后交给进度回调，避免回调修改已进入 state 的 trace。"""
         callback = self.progress_callback
         if callback is not None:
             callback(deepcopy(event))
 
     @staticmethod
     def _route(state: InvestigationState) -> str:
+        """结束类动作直接去 report，其余动作进入 execute。"""
         return "report" if state["pending"]["action"] in {"FINISH", "ASK_USER"} else "execute"
 
-    def _execute(self, state: InvestigationState) -> dict:
+    def _execute(self, state: InvestigationState) -> dict[str, Any]:
+        """派发一个工具并生成统一回执；每次调用都消耗 1 次工具预算。
+
+        输入：state 与 pending 中的 action/query。
+        输出：observations/trace/budget 等 state 增量。
+        失败模式：重复动作、工具不可用、未注册、执行异常都落成 observation 状态，
+        不向上抛异常；预算在本次调用结束时统一累加。
+        """
         cancelled = self._cancel_update(state)
         if cancelled is not None:
             # 取消命中时不执行工具、不消耗工具预算，只保留取消状态进入报告。
@@ -384,6 +451,8 @@ class Investigator:
         turn_start = state.get("turn_observation_start", 0)
         previous = {obs.get("signature") for obs in state.get("observations", [])[turn_start:]}
         started = time.perf_counter()
+        # 回执骨架：先按失败默认值建好固定字段，工具成功时只覆盖结果字段；
+        # 这样所有 observation 的契约一致，报告和 UI 不必猜测缺了哪个键。
         observation = {"contract_version": "1.0", "tool": action, "status": "ERROR",
                        "signature": signature, "source": "local_tool_registry",
                        "source_version": None, "evidence_ids": [], "error_code": None,
@@ -408,6 +477,7 @@ class Investigator:
         observation["latency_ms"] = elapsed_ms
         event = self._trace_observation(observation)
         self._notify(event)
+        # 预算累加：无论工具成功、失败还是重复拦截都算一次尝试，防止无限重试。
         update = {"observations": state.get("observations", []) + [observation],
                   "trace": state.get("trace", []) + [event],
                   "budget_used": state.get("budget_used", 0) + 1,
@@ -416,7 +486,8 @@ class Investigator:
             update["forensics"] = observation["result"]
         return update
 
-    def _trace_observation(self, observation: dict) -> dict:
+    def _trace_observation(self, observation: dict[str, Any]) -> dict[str, Any]:
+        """把工具回执转成精简 trace 事件；摘要由工具自己的 summarize 生成。"""
         event = {"kind": "observation", "tool": observation.get("tool"),
                  "status": observation.get("status"),
                  "latency_ms": observation.get("latency_ms"),
@@ -429,7 +500,13 @@ class Investigator:
             event["summary"] = observation.get("reason", "工具返回观察")
         return event
 
-    def _report(self, state: InvestigationState) -> dict:
+    def _report(self, state: InvestigationState) -> dict[str, Any]:
+        """汇总最终报告；这是图中所有路径唯一的收尾节点。
+
+        输入：完整 InvestigationState。
+        输出：{report, status} 更新，report 结构稳定供 Web/脚本消费。
+        失败模式：不抛异常；缺失字段按空值或 UNKNOWN 兜底，旧 checkpoint 也能出报告。
+        """
         rules = state.get("rules", {})
         evidence = {item.get("evidence_id") for item in state.get("facts", [])}
         verified_hits = [hit for hit in rules.get("hits", [])
@@ -491,8 +568,14 @@ class Investigator:
         }
         return {"report": report, "status": status}
 
-    def run(self, manifest: dict, cancel_event=None) -> dict:
+    def run(self, manifest: dict[str, Any],
+            cancel_event: threading.Event | None = None) -> dict[str, Any]:
         """运行一次调查；cancel_event 置位后会在下一个 plan/execute 入口收尾。
+
+        输入：案件 manifest（fact/rules/媒体信息）与可选的取消事件。
+        输出：最终 report dict；同一 case_id 且事实未变时直接复用已存报告。
+        失败模式：取消返回 status=CANCELLED；规划/工具失败按状态机收尾，
+        只有 checkpoint 或图本身的基础设施错误才会向上抛。
 
         取消信号只属于本次调用，放在实例属性上而不是 LangGraph state 里：
         threading.Event 不可序列化，不能被写进 SQLite checkpoint。
@@ -504,7 +587,8 @@ class Investigator:
         finally:
             self._cancel_event = previous_event
 
-    def _run(self, manifest: dict) -> dict:
+    def _run(self, manifest: dict[str, Any]) -> dict[str, Any]:
+        """把 manifest 装配成初始 state，恢复旧 checkpoint 后调用图。"""
         case_id = manifest["case_id"]
         config = {"configurable": {"thread_id": case_id}, "recursion_limit": self.MAX_TOOLS * 2 + 4}
         previous = self.graph.get_state(config).values
@@ -540,10 +624,15 @@ class Investigator:
         return self.graph.invoke(state, config)["report"]
 
     def close(self) -> None:
+        """关闭 SQLite checkpoint 连接。"""
         self.connection.close()
 
-    def __enter__(self):
+    def __enter__(self) -> Investigator:
+        """支持 with 语法；返回自身。"""
         return self
 
-    def __exit__(self, exc_type, exc_value, traceback):
+    def __exit__(self, exc_type: type[BaseException] | None,
+                 exc_value: BaseException | None,
+                 traceback: TracebackType | None) -> None:
+        """退出 with 时释放连接。"""
         self.close()

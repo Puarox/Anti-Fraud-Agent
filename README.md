@@ -8,7 +8,7 @@
 
 ## 先跑起来
 
-规划器默认 `auto`：设置 `JINJING_LLM_API_KEY`（或 `DEEPSEEK_API_KEY`）后使用 DeepSeek；远程失败会直接结束调查（`NEEDS_REVIEW`），**不回退本地模型**。离线演示请显式设置 `JINJING_PLANNER=local` 使用本地 Qwen（权重不进 Git，见[模型资产说明](docs/model_assets.md)）。只发送脱敏后的事实文本，不发送媒体文件。Windows PowerShell 下：
+规划器默认 `auto`：设置 `JINJING_LLM_API_KEY`（或 `DEEPSEEK_API_KEY`）后使用 DeepSeek；远程失败会直接结束调查（`NEEDS_REVIEW`），**不回退本地模型**。本地模型是给**私有化部署预留的位置**（`JINJING_PLANNER=local` 可启用，权重不进 Git，见[模型资产说明](docs/model_assets.md)），不作为失败兜底。只发送脱敏后的事实文本，不发送媒体文件。Windows PowerShell 下：
 
 ```powershell
 cd <仓库根目录>   # 本机：F:\intern2026\agent\antifraud
@@ -50,7 +50,7 @@ python -m jinjing.ops.guardian --watch-dir "D:\anti-fraud-inbox"
 ## 规划器（Planner）
 
 - 默认 `auto`：设置 `JINJING_LLM_API_KEY` 后只使用远程模型（OpenAI 兼容协议，默认 `https://api.deepseek.com/v1` + `deepseek-chat`）；可用 `JINJING_LLM_BASE_URL`/`JINJING_LLM_MODEL` 改。未配置 key 时需显式 `local`，否则报错，不会静默换用本地模型。
-- 本地：仅 `JINJING_PLANNER=local` 时使用 Qwen2.5-1.5B（CPU，`local_files_only`；权重不存在时退回 0.5B）。
+- 本地（预留）：`JINJING_PLANNER=local` 时使用 Qwen2.5-1.5B/0.5B（CPU，`local_files_only`）；面向私有化部署，不作为失败兜底。
 - 远程失败：重试 2 次后仍失败则异常抛给 Investigator，按 `planner_error → NEEDS_REVIEW` 收尾，**不回退本地小模型**。同一实例连续失败达到 `JINJING_LLM_MAX_FAILURES`（默认 3）会熔断，更快报错。
 - 强制：`JINJING_PLANNER=local|remote|auto`。
 - 边界：Planner 只看到脱敏后的事实与工具回执；原始媒体不出本机；动作仍受白名单、预算和 PII 门约束。
@@ -83,7 +83,7 @@ $env:THREATBOOK_API_KEY = "…"
 - **上下文压缩**（`jinjing/core/context.py`）：最近 3 条工具观察原样进入 Planner 输入，更早的按工具聚合成摘要；被后续成功覆盖的错误标记为 `superseded`，只计数、不再进入上下文。facts 最多 8 条、摘要 600 字、总预算 4000 字符（`JINJING_CONTEXT_CHARS`）。压缩是确定性的，不调用模型。
 - **双层预算**：工具调用 ≤8 次、规划调用 ≤12 次（`JINJING_MAX_PLANNER_CALLS`），超限即 `BUDGET_EXHAUSTED` 收尾。
 - **取消**：`POST /api/jobs/<id>/cancel` 置位事件，Agent 在每轮 plan/execute 前检查，命中后 `CANCELLED`，不再调用工具。
-- **模型失败**：超时/5xx 重试 2 次，4xx 不重试；连续失败 3 次熔断快速报错。失败直接 `NEEDS_REVIEW`，**不回退本地模型**；离线演示需显式 `JINJING_PLANNER=local`。
+- **模型失败**：超时/5xx 重试 2 次，4xx 不重试；连续失败 3 次熔断快速报错。失败直接 `NEEDS_REVIEW`，**不回退本地模型**；本地模型是私有化部署的预留位（`JINJING_PLANNER=local`）。
 - 报告 `metrics.context` 与 `metrics.budget` 会给出压缩条数、字符数、两层预算用量。
 
 ## 代码和项目记录

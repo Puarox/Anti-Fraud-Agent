@@ -63,7 +63,7 @@ class ThreatBookProbe:
         self.base_url = (base_url or os.getenv("THREATBOOK_BASE_URL",
                                                 "https://api.threatbook.cn/v3/scene/urls")).rstrip("/")
         self.timeout = timeout
-        self.client = client  # 测试注入：client(payload: dict) -> dict
+        self.client = client  # 测试注入
 
     @property
     def configured(self) -> bool:
