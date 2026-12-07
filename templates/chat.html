@@ -292,6 +292,31 @@ async function send() {
   }
 }
 
+function renderDisposition(d) {
+  if (!d) return '';
+  const facts = (d.confirmed_facts || []).map(f =>
+    `<span>${esc(f.label)}：<b>${esc(f.value)}</b></span>`).join('');
+  const unknown = (d.unknown_facts || []).length
+    ? `<p style="color:var(--muted);font-size:13px;margin:8px 0 0">待确认：${esc(d.unknown_facts.join('；'))}</p>` : '';
+  const action = (d.actions || []).slice(0, 1).map(a =>
+    `<div style="margin-top:10px"><b>${esc(a.scenario || '处置建议')}</b>
+       <ul class="hits">${(a.steps || []).map(s => `<li>${esc(s)}</li>`).join('')}</ul>
+       ${(a.sources || []).length ? `<div style="font-size:12px;color:var(--muted)">出处：${a.sources.map(esc).join(' ')}</div>` : ''}
+     </div>`).join('');
+  const next = (d.next_steps || []).length
+    ? `<div style="margin-top:10px"><b>下一步</b>
+         <ol class="hits">${d.next_steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol></div>` : '';
+  const ev = (d.evidence_ids || []).length
+    ? `<div class="kv" style="margin-top:10px">依据 <b>${esc(d.evidence_ids.join('、'))}</b></div>` : '';
+  return `<div style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--line)">
+      <h4 style="margin:0 0 6px">处理结果</h4>
+      <p style="margin:0 0 8px;font-weight:600">${esc(d.verdict || '')}</p>
+      ${facts ? `<div class="kv">${facts}</div>` : ''}
+      ${unknown}${action}${next}${ev}
+      <div style="font-size:12px;color:var(--muted);margin-top:8px">由规则与官方指引生成，不替代警察/银行/医生的判断。</div>
+    </div>`;
+}
+
 async function renderResult(id, shell) {
   const [manifestRes, reportRes] = await Promise.all([
     fetch(`/api/cases/${id}`),
@@ -336,6 +361,7 @@ async function renderResult(id, shell) {
       ${hits.length ? `<ul class="hits">${hits.slice(0,4).map(h =>
         `<li>${esc(h.label || h.rule || h.reason || '规则命中')} <span style="color:var(--muted)">(${(h.evidence_ids||[]).join(', ')})</span></li>`).join('')}</ul>`
         : `<p style="color:var(--muted);font-size:13.5px;margin:8px 0 0">规则未命中${modelRisk && modelLevel && modelLevel !== 'UNKNOWN' ? `；模型评估为 ${esc(modelLevel)}（补充判断）` : '，这不等于线索安全'}。</p>`}
+      ${renderDisposition(report.disposition)}
       ${question ? `<p style="margin:12px 0 0;padding:10px 12px;background:var(--accent-soft);border-radius:10px">
         需要你补充：<b>${esc(question)}</b><br><span style="color:var(--muted);font-size:13px">直接在下面回复即可，案件会从断点继续。</span></p>` : ''}
       <div class="actions">

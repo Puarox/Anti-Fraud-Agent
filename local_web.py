@@ -22,7 +22,7 @@ from jinjing.boundary.url_sandbox import submit_urlscan_private
 
 
 app = Flask(__name__)
-APP_BUILD = "2026-12-07.5"  # 用于确认浏览器看到的是新代码，而不是旧进程
+APP_BUILD = "2026-12-07.6"  # 用于确认浏览器看到的是新代码，而不是旧进程
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 _agent = None
 _agent_lock = threading.Lock()
@@ -310,6 +310,8 @@ def _perform_investigation(case_id: str, job_id: str | None = None,
         from jinjing.core.risk import assess_manifest_risk
         report["model_risk"] = assess_manifest_risk(
             manifest, report.get("fraud_risk", {}).get("level"))
+        from jinjing.core.disposition import build_disposition
+        report["disposition"] = build_disposition(manifest, report)  # 带上模型等级重建
     except Exception:  # noqa: BLE001 - 模型研判失败不能影响已完成的调查
         app.logger.exception("Model risk assessment failed")
         report["model_risk"] = {"level": "UNKNOWN", "rationale": "模型研判失败",

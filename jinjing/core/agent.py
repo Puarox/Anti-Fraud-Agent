@@ -631,6 +631,18 @@ class Investigator:
             "budget_used": state.get("budget_used", 0),
             "metrics": metrics,
         }
+        try:
+            # 最终处理结果：确认事实、仍缺事实、建议动作与后续步骤，全部由确定性代码生成。
+            from .disposition import build_disposition
+            report["disposition"] = build_disposition({
+                "observations": state.get("facts", []),
+                "risk_indicators": rules,
+                "url_checks": state.get("url_checks", []),
+                "media_sha256": state.get("media_sha256"),
+                "media_type": state.get("media_type"),
+            }, report)
+        except Exception:  # noqa: BLE001 - 处理结果生成失败不能影响报告
+            report["disposition"] = None
         return {"report": report, "status": status}
 
     def run(self, manifest: dict[str, Any],
