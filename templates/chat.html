@@ -212,7 +212,10 @@ async function poll(jobId, shell, label) {
     if (items.length !== lastCount) {
       trace.hidden = false;
       trace.innerHTML = items.map(t => {
-        const kind = t.kind || (t.tool ? 'tool' : 'plan');
+        const rawKind = t.kind || (t.tool ? 'tool' : 'plan');
+        // 图里的 execute 节点产出的就是工具回执；界面上统一标成 execute，
+        // 避免用户以为“只有 plan 没有执行”。
+        const kind = rawKind === 'observation' ? 'execute' : rawKind;
         const act = t.action || t.tool || '';
         const msg = (t.summary || t.query || t.reason || '').slice(0, 80);
         const ms = t.latency_ms != null ? ` · ${t.latency_ms}ms` : '';
