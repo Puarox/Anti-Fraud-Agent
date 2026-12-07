@@ -92,7 +92,7 @@ class AgentGraphTest(unittest.TestCase):
         self.assertEqual(report["metrics"]["tool_calls"], 2)
         observation = report["tool_observations"][0]
         self.assertEqual(observation["contract_version"], "1.0")
-        self.assertEqual(observation["source"], "knowledge/seed.json")
+        self.assertEqual(observation["source"], "local_rag")
         self.assertTrue(observation["evidence_ids"])
         self.assertIn("observed_at", observation)
         self.assertTrue(all("latency_ms" in event for event in report["trace"]

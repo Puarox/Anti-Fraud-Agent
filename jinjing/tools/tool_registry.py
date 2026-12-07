@@ -59,15 +59,18 @@ def _knowledge(state: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any
     try:
         # 新 RAG 层优先；它自己会在 Chroma/权重缺失时回退，这里再兜一层空结果。
         from ..rag.hybrid import get_hybrid
-        candidate = get_hybrid().search(query, dims=["knowledge"], k=3)
+        # 同时查“已复核知识”和“历史相似案例”；只查 knowledge 会让 257 条案例永远用不上。
+        candidate = get_hybrid().search(query, dims=["knowledge", "cases"], k=5)
         if candidate.get("results"):
             result = candidate
     except Exception:  # noqa: BLE001 - 检索增强不能阻断调查主流程
         result = None
     if result is None:
         result = get_knowledge().search(query, limit=3)
+    dimensions = sorted({item.get("dimension") for item in result.get("results", [])
+                         if item.get("dimension")})
     return {"status": "HIT" if result.get("results") else "MISS",
-            "source": "knowledge/seed.json", "source_version": "reviewed-seed-v1",
+            "source": "local_rag", "source_version": "+".join(dimensions) or "knowledge",
             "result": result,
             "evidence_ids": [hit.get("evidence_id") for hit in result.get("results", [])],
             "limitations": (["vector_model_unavailable_bm25_fallback"]
@@ -233,7 +236,7 @@ def default_tool_registry() -> dict[str, InvestigationTool]:
     # 不做风险结论；返回 False 的工具会在规划阶段被过滤，模型看不到它。
     return {
         "SEARCH_KNOWLEDGE": InvestigationTool(
-            "SEARCH_KNOWLEDGE", "Search reviewed anti-fraud guidance using hybrid keyword and vector retrieval.",
+            "SEARCH_KNOWLEDGE", "Search reviewed guidance and similar historical cases (knowledge + cases).",
             "A short question grounded in observed case facts.", "read_only",
             lambda state: bool(state.get("facts")), _knowledge,
             _summary("检索到知识资料", lambda result: [item.get("title", "") for item in result.get("result", {}).get("results", [])[:3]])),
