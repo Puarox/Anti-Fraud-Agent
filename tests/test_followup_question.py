@@ -52,6 +52,14 @@ class FollowupQuestionTest(unittest.TestCase):
         self.assertEqual(pairs[0], {"question": "问1", "answer": "答1"})
         self.assertIsNone(pairs[1]["answer"])
 
+    def test_followup_cap_stops_asking(self):
+        state = {"facts": [{"text": "对方让我操作"}], "media_type": "image",
+                 "decisions": [{"action": "ASK_USER", "query": f"问{i}"} for i in range(4)]}
+        item = {"action": "ASK_USER", "query": "一个全新的问题", "reason": "x"}
+        refined = inv()._refine_question(state, item)
+        self.assertEqual(refined["action"], "FINISH")
+        self.assertIn("上限", refined["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

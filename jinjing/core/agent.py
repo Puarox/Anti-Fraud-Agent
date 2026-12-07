@@ -243,6 +243,7 @@ class Investigator:
 
     MAX_TOOLS = 8
     MAX_PLANNER_CALLS = 12
+    MAX_FOLLOWUPS = 4  # 同一案件最多补问几次；不随用户回复重置
 
     def __init__(self, planner: Planner, checkpoint_path: Path | None = None,
                  tool_registry: dict[str, InvestigationTool] | None = None) -> None:
@@ -256,6 +257,8 @@ class Investigator:
         try:
             self.MAX_PLANNER_CALLS = max(
                 1, int(os.getenv("JINJING_MAX_PLANNER_CALLS", str(self.MAX_PLANNER_CALLS))))
+            self.MAX_FOLLOWUPS = max(
+                1, int(os.getenv("JINJING_MAX_FOLLOWUPS", str(self.MAX_FOLLOWUPS))))
         except (TypeError, ValueError):
             pass
         self.planner = planner
@@ -459,6 +462,10 @@ class Investigator:
         """
         question = str(item.get("query", ""))
         normalized = self._normalize_question(question)
+        asked_before = [d for d in state.get("decisions", []) if d.get("action") == "ASK_USER"]
+        if len(asked_before) >= self.MAX_FOLLOWUPS:
+            return {**item, "action": "FINISH", "query": "",
+                    "reason": f"补问次数已达上限（{self.MAX_FOLLOWUPS} 次），停止追问并生成报告"}
         asked = {self._normalize_question(d.get("query", ""))
                  for d in state.get("decisions", []) if d.get("action") == "ASK_USER"}
         gaps = check_evidence_gaps(state.get("facts", []), state.get("media_type", "text"))
