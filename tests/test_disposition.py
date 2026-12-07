@@ -44,6 +44,18 @@ class DispositionTest(unittest.TestCase):
         result = build_disposition(manifest("对方让我再交保证金"), report)
         self.assertEqual(result["severity"], "HIGH")
 
+    def test_amount_without_transfer_context_is_ignored(self):
+        # 博彩/充值页面截图里出现“100000元”，但没有转账动词，不能当转账金额
+        result = build_disposition(manifest("抢庄牛牛 红包雨 存款 100000元 送3%"))
+        labels = [item["label"] for item in result["confirmed_facts"]]
+        self.assertNotIn("转账金额", labels)
+        self.assertEqual(result["actions"][0]["scenario"], "尚不能确定具体场景")
+
+    def test_medium_without_facts_uses_cautious_verdict(self):
+        report = {"fraud_risk": {"level": "UNKNOWN"}, "model_risk": {"level": "MEDIUM"}}
+        result = build_disposition(manifest("存款 赚钱 优惠"), report)
+        self.assertIn("缺少转账", result["verdict"])
+
 
 if __name__ == "__main__":
     unittest.main()

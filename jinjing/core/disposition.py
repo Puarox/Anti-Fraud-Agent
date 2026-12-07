@@ -28,9 +28,17 @@ def _facts_with(manifest: dict[str, Any], markers: tuple[str, ...]) -> list[dict
 
 
 def _amount(manifest: dict[str, Any]) -> dict[str, Any] | None:
+    """只在包含转账/付款语境的事实里找金额。
+
+    截图里出现“100000元”“送3%”不代表发生了转账；没有付款动词的金额
+    不能当成转账金额，否则会把博彩页面误报成资金损失。
+    """
     best: dict[str, Any] | None = None
     for fact in manifest.get("observations", []):
-        for value, unit in AMOUNT.findall(str(fact.get("text", ""))):
+        text = str(fact.get("text", ""))
+        if not any(marker in text for marker in PAID_MARKERS):
+            continue
+        for value, unit in AMOUNT.findall(text):
             amount = float(value) * (10000 if unit == "万" else 1)
             if best is None or amount > best["amount"]:
                 best = {"amount": amount, "evidence_id": fact.get("evidence_id")}
@@ -54,6 +62,8 @@ def _verdict(severity: str, paid: bool, credentials: bool, contact: bool,
         return "仍在与对方接触，存在继续被骗的风险，建议立即停止沟通并从官方渠道核实。"
     if severity in {"HIGH", "CRITICAL"}:
         return "线索具备高风险特征，但关键事实仍缺失，建议补充原始证据后再判断。"
+    if severity == "MEDIUM":
+        return "线索存在可疑特征，但缺少转账、凭据或联系方式等关键事实，建议先核实平台与对方身份。"
     return "现有证据不足以判断是否诈骗，建议补充原始截图、录音或对方账号信息。"
 
 
@@ -114,7 +124,15 @@ def build_disposition(manifest: dict[str, Any], report: dict[str, Any] | None = 
     playbook = build_response_playbook(observations)
     selected = [branch for branch in playbook.get("branches", []) if branch.get("evidence_ids")]
     if not selected:
-        selected = playbook.get("branches", [])[:1]
+        # 没有命中任何场景时，只给通用的“停止操作并独立核实”，不硬套转账处置。
+        selected = [{
+            "scenario": "尚不能确定具体场景",
+            "condition": "在补充信息确认前：",
+            "steps": ["停止按对方指引操作，不提供验证码、密码或银行卡信息。",
+                      "通过自己找到的官方 App、官网或客服电话核实对方身份。",
+                      "保留原始截图、聊天与链接，便于后续核查。"],
+            "source_urls": playbook.get("sources", []) and [playbook["sources"][0].get("url", "")] or [],
+        }]
     actions = [{"scenario": branch.get("scenario"),
                 "condition": branch.get("condition"),
                 "steps": branch.get("steps", [])[:3],
