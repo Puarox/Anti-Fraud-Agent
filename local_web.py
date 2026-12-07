@@ -26,7 +26,7 @@ from jinjing.boundary.url_sandbox import submit_urlscan_private
 
 
 app = Flask(__name__)
-APP_BUILD = "2026-12-07.16"  # 用于确认浏览器看到的是新代码，而不是旧进程
+APP_BUILD = "2026-12-07.17"  # 用于确认浏览器看到的是新代码，而不是旧进程
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 _agent = None
 _agent_lock = threading.Lock()
@@ -410,7 +410,8 @@ def _html_to_pdf(html: str) -> bytes:
     browser = _find_browser()
     if browser is None:
         raise RuntimeError("no headless browser found")
-    with tempfile.TemporaryDirectory() as directory:
+    # 临时目录放在仓库所在盘：C 盘可能已满，PDF 渲染不能因系统临时目录失败。
+    with tempfile.TemporaryDirectory(dir=BASE_DIR / "_pdf_tmp") as directory:
         root = Path(directory)
         html_path = root / "report.html"
         pdf_path = root / "report.pdf"

@@ -21,6 +21,7 @@ from typing import Any, Callable, Protocol, TypedDict
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.errors import GraphRecursionError
 from pydantic import BaseModel, Field
 
 from ..intake.cases import BASE_DIR
@@ -261,6 +262,9 @@ class Investigator:
                 1, int(os.getenv("JINJING_MAX_FOLLOWUPS", str(self.MAX_FOLLOWUPS))))
         except (TypeError, ValueError):
             pass
+        # 图步数上限必须覆盖“规划预算”：每个规划要配一次执行，
+        # 否则预算还没用尽，图先抛递归错误，最后一个动作就只剩 plan 没有 execute。
+        self.recursion_limit = max(self.MAX_TOOLS, self.MAX_PLANNER_CALLS) * 2 + 4
         self.planner = planner
         # 取消信号不放进 LangGraph state：threading.Event 不可序列化，不能进 checkpoint。
         # 调查由 _agent_lock 串行化，因此实例属性足够承载本次运行的取消信号。
@@ -712,7 +716,7 @@ class Investigator:
     def _run(self, manifest: dict[str, Any]) -> dict[str, Any]:
         """把 manifest 装配成初始 state，恢复旧 checkpoint 后调用图。"""
         case_id = manifest["case_id"]
-        config = {"configurable": {"thread_id": case_id}, "recursion_limit": self.MAX_TOOLS * 2 + 4}
+        config = {"configurable": {"thread_id": case_id}, "recursion_limit": self.recursion_limit}
         previous = self.graph.get_state(config).values
         if previous and previous.get("facts") == manifest["observations"] and previous.get("report"):
             return previous["report"]
@@ -743,7 +747,14 @@ class Investigator:
             state["planner_calls"] = 0
             state["planner_latency_ms"] = 0
             state["tool_latency_ms"] = 0
-        return self.graph.invoke(state, config)["report"]
+        try:
+            return self.graph.invoke(state, config)["report"]
+        except GraphRecursionError:
+            # 图步数先于预算耗尽时，按预算耗尽收尾，保证一定有报告。
+            current = self.graph.get_state(config).values or state
+            current["status"] = "BUDGET_EXHAUSTED"
+            current.setdefault("pending", {"action": "FINISH", "query": ""})
+            return self._report(current)["report"]
 
     def close(self) -> None:
         """关闭 SQLite checkpoint 连接。"""
