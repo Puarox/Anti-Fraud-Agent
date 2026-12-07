@@ -1,4 +1,4 @@
-"""补问问题去重：模型复读上一轮问题时，用缺口检查替换或收尾。"""
+"""补问问题：一律由缺口检查生成，已问过的不再问，够用就收尾。"""
 
 import unittest
 
@@ -10,27 +10,32 @@ def make_investigator():
 
 
 class FollowupQuestionTest(unittest.TestCase):
-    def test_first_question_is_kept(self):
-        state = {"facts": [{"text": "我还没转账"}], "media_type": "text", "decisions": []}
-        item = {"action": "ASK_USER", "query": "对方让你做什么操作？", "reason": "r"}
-        self.assertEqual(make_investigator()._refine_question(state, item)["query"], "对方让你做什么操作？")
-
-    def test_duplicate_question_is_replaced_by_gap(self):
-        state = {
-            "facts": [{"text": "我已经转账3000元，三天前，银行卡"}],
-            "media_type": "text",
-            "decisions": [{"action": "ASK_USER", "query": "你是否已经转账、付款或充值？"}],
-        }
-        item = {"action": "ASK_USER", "query": "你是否已经转账、付款或充值？", "reason": "x"}
+    def test_first_question_comes_from_gap_check(self):
+        state = {"facts": [{"text": "对方让我按他说的操作一下"}], "media_type": "image",
+                 "decisions": []}
+        item = {"action": "ASK_USER", "query": "模型自己编的问题", "reason": "r"}
         refined = make_investigator()._refine_question(state, item)
         self.assertEqual(refined["action"], "ASK_USER")
-        self.assertNotEqual(refined["query"], item["query"])
+        self.assertIn("转账", refined["query"])  # 第一条缺口是“是否已转账”
         self.assertIn("缺口检查", refined["reason"])
 
-    def test_duplicate_after_all_facts_finishes(self):
+    def test_combined_reask_is_replaced_by_remaining_gap(self):
         state = {
-            "facts": [{"text": "已转账3000元，银行卡，仍在联系对方，没有通过官方渠道核实"}],
-            "media_type": "image",  # 非纯文本，避免始终追加“补充原始证据”的缺口
+            "facts": [{"text": "我已经转账3000元，银行卡信息泄露"}],
+            "media_type": "image",
+            "decisions": [{"action": "ASK_USER", "query": "旧问题"}],
+        }
+        item = {"action": "ASK_USER",
+                "query": "你是否已经转账？对方是否已经拿到银行卡？", "reason": "x"}
+        refined = make_investigator()._refine_question(state, item)
+        self.assertEqual(refined["action"], "ASK_USER")
+        self.assertIn("通话", refined["query"])  # 剩下的缺口是“是否仍在联系”
+        self.assertNotIn("已经转账", refined["query"])
+
+    def test_all_gaps_covered_finishes(self):
+        state = {
+            "facts": [{"text": "已转账，银行卡，仍在联系对方，已通过官方渠道核实"}],
+            "media_type": "image",
             "decisions": [{"action": "ASK_USER", "query": "问过了"}],
         }
         item = {"action": "ASK_USER", "query": "问过了", "reason": "x"}

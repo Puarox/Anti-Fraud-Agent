@@ -328,6 +328,7 @@ async function renderResult(id, shell) {
         <div class="kv" style="margin-top:6px;font-size:12px">模型的补充判断，不是规则命中，也不能替代人工确认。</div>` : ''}
       <div class="kv" style="margin-top:10px">
         <span>状态 <b>${esc(report.status || '—')}</b></span>
+        ${report.status === 'COMPLETED' ? '<span class="badge low">调查完成</span>' : ''}
         <span>规划 <b>${m.planner_calls ?? 0}</b> 次</span>
         <span>工具 <b>${m.tool_calls ?? 0}</b> 次</span>
         <span>错误 <b>${m.tool_errors ?? 0}</b></span>

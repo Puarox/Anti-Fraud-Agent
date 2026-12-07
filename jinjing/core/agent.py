@@ -432,27 +432,24 @@ class Investigator:
         return re.sub(r"[\s，。？！?,.!；;：:、]+", "", text or "")
 
     def _refine_question(self, state: InvestigationState, item: dict[str, Any]) -> dict[str, Any]:
-        """用缺口检查替换模型复读的问题；没有新问题可问时直接收尾。
+        """补问问题一律由缺口检查生成，不使用模型措辞。
 
-        为什么靠代码而不是提示词：模型复读是概率行为，提示词只能降低概率；
-        缺口检查是确定性的，事实补全后问题集合会自然收缩，从机制上避免"答了还问"。
+        为什么不让模型决定问什么：模型会复读、会把两个旧问题拼在一起、
+        也会问已经回答过的事实。缺口检查基于已收集的事实关键词，
+        问题集合会随事实补全而收缩，因此"答了还问"在机制上不会发生。
+        模型只负责决定"现在该不该补问"（选 ASK_USER），不负责措辞。
         """
+        gaps = check_evidence_gaps(state.get("facts", []), state.get("media_type", "text"))
         asked = {self._normalize_question(d.get("query", ""))
                  for d in state.get("decisions", []) if d.get("action") == "ASK_USER"}
-        if self._normalize_question(item.get("query", "")) not in asked:
-            return item  # 首次提问/新问题，保留模型的原话
-        gaps = check_evidence_gaps(state.get("facts", []), state.get("media_type", "text"))
         fresh = [q for q in gaps.get("suggested_questions", [])
                  if self._normalize_question(q) not in asked]
         if fresh:
-            updated = dict(item)
-            updated["query"] = fresh[0]
-            updated["reason"] = (item.get("reason", "") + "（问题由缺口检查生成）").strip()
-            return updated
-        if asked:
-            return {**item, "action": "FINISH", "query": "",
-                    "reason": "关键事实已覆盖，停止追问并生成报告"}
-        return item
+            return {**item, "query": fresh[0],
+                    "reason": "问题由缺口检查生成，只问尚未确认的事实"}
+        # 所有缺口都问过：不再补问，直接收尾生成报告。
+        return {**item, "action": "FINISH", "query": "",
+                "reason": "关键事实已覆盖，停止追问并生成报告"}
 
     def _notify(self, event: dict[str, Any]) -> None:
         """把事件深拷贝后交给进度回调，避免回调修改已进入 state 的 trace。"""
