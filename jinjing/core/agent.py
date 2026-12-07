@@ -583,8 +583,7 @@ class Investigator:
                 if not case_id or case_id in found:
                     continue
                 summary = re.sub(r"^这是一个诈骗案例[。.]?\s*", "", hit.get("summary") or "")
-                summary = re.sub(r"^案例标题：.*?
-", "", summary)
+                summary = re.sub(r"^案例标题：.*?\n", "", summary)
                 summary = re.sub(r"\s+", " ", summary).strip()
                 found[case_id] = {
                     "case_id": case_id,
