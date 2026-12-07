@@ -383,7 +383,8 @@ async function renderResult(id, shell) {
           <b>已达到结束条件</b><br>
           <span style="color:#4b5563;font-size:13.5px">关键事实已覆盖或补问达到上限。是否结束调查并生成材料？</span>
           <div class="actions">
-            <a class="btn primary" href="/api/cases/${id}/materials.md" target="_blank">生成报案/银行材料</a>
+            <a class="btn primary" href="/api/cases/${id}/report.pdf" target="_blank">下载 PDF 报告</a>
+            <a class="btn" href="/api/cases/${id}/materials.md" target="_blank">生成报案/银行材料</a>
             <button class="btn continue-btn" type="button">继续补充事实</button>
           </div>
         </div>` : ''}
@@ -392,6 +393,7 @@ async function renderResult(id, shell) {
       <div class="actions">
         <a class="btn" href="/cases/${id}" target="_blank">查看完整轨迹</a>
         <a class="btn" href="/api/cases/${id}/report" target="_blank">下载报告</a>
+        <a class="btn" href="/api/cases/${id}/report.pdf" target="_blank">PDF 报告</a>
       </div>
     </div>`;
   body.appendChild(card);

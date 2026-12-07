@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>反诈线索调查报告</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm; }
+  * { box-sizing: border-box; }
+  body { font: 10.5pt/1.7 "Microsoft YaHei", "PingFang SC", sans-serif; color: #1f2328; margin: 0; }
+  h1 { font-size: 20pt; margin: 0 0 4px; }
+  h2 { font-size: 12.5pt; margin: 18px 0 6px; padding-bottom: 4px; border-bottom: 1px solid #ddd; }
+  .muted { color: #6b7280; font-size: 9pt; }
+  .meta { display: flex; gap: 18px; flex-wrap: wrap; font-size: 9.5pt; color: #4b5563; margin-top: 6px; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid #ddd; font-size: 9pt; }
+  .badge.high { color: #b23b3b; border-color: #eccaca; background: #fdf1f1; }
+  .badge.medium { color: #a8621c; border-color: #ecdcc6; background: #fdf7ee; }
+  .badge.low { color: #2f7d5a; border-color: #cfe3d8; background: #f1f8f4; }
+  .verdict { background: #faf7f4; border-left: 3px solid #b4552d; padding: 8px 12px; margin: 10px 0; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-size: 9pt; margin-top: 6px; }
+  th, td { border: 1px solid #e5e7eb; padding: 4px 6px; text-align: left; vertical-align: top; }
+  th { background: #f7f6f3; font-weight: 600; }
+  ul, ol { margin: 4px 0 4px 18px; padding: 0; }
+  li { margin: 2px 0; }
+  .section { page-break-inside: avoid; }
+  .footer { margin-top: 18px; border-top: 1px solid #ddd; padding-top: 6px; }
+  a { color: #0b5cd5; text-decoration: none; }
+</style>
+</head>
+<body>
+  <h1>反诈线索调查报告</h1>
+  <div class="meta">
+    <span>案件编号：{{ case_id }}</span>
+    <span>生成时间：{{ generated_at }}</span>
+    <span>状态：{{ status }}</span>
+  </div>
+
+  <div class="verdict">
+    {{ disposition.verdict }}
+    <span class="muted" style="display:block;font-weight:400;margin-top:2px">
+      规则等级 {{ disposition.rule_level }} / 模型评估 {{ disposition.model_level }}
+      <span class="badge {{ severity_class }}">{{ disposition.severity }}</span>
+    </span>
+  </div>
+
+  <div class="section">
+    <h2>一、已确认事实</h2>
+    {% if disposition.confirmed_facts %}
+    <table>
+      <tr><th style="width:22%">项目</th><th>内容</th><th style="width:24%">依据</th></tr>
+      {% for item in disposition.confirmed_facts %}
+      <tr><td>{{ item.label }}</td><td>{{ item.value }}</td><td>{{ item.evidence_ids|join('、') }}（{{ item.source }}）</td></tr>
+      {% endfor %}
+    </table>
+    {% else %}<p class="muted">暂无已确认事实。</p>{% endif %}
+    {% if disposition.unknown_facts %}
+    <p class="muted">仍待确认：{{ disposition.unknown_facts|join('；') }}</p>
+    {% endif %}
+  </div>
+
+  {% if similar_cases %}
+  <div class="section">
+    <h2>二、相似历史案例</h2>
+    <ul>
+      {% for case in similar_cases %}
+      <li><b>{{ case.title }}</b> — {{ case.summary }}
+        {% if case.source_url %}<span class="muted">；来源 {{ case.source_url }}</span>{% endif %}</li>
+      {% endfor %}
+    </ul>
+    <p class="muted">来自历史案例库，仅作参考，不代表案情相同。</p>
+  </div>
+  {% endif %}
+
+  <div class="section">
+    <h2>{{ '三' if similar_cases else '二' }}、证据清单（已脱敏）</h2>
+    <table>
+      <tr><th style="width:12%">编号</th><th style="width:12%">类型</th><th style="width:14%">时间(ms)</th><th>内容</th></tr>
+      {% for row in evidence %}
+      <tr><td>{{ row.id }}</td><td>{{ row.type }}</td><td>{{ row.time }}</td><td>{{ row.text }}</td></tr>
+      {% endfor %}
+      {% if not evidence %}<tr><td colspan="4" class="muted">无</td></tr>{% endif %}
+    </table>
+  </div>
+
+  <div class="section">
+    <h2>处置步骤</h2>
+    {% for action in disposition.actions %}
+    <p><b>{{ action.scenario }}</b> <span class="muted">{{ action.condition }}</span></p>
+    <ol>{% for step in action.steps %}<li>{{ step }}</li>{% endfor %}</ol>
+    {% if action.sources %}<p class="muted">出处：{% for src in action.sources %}<a href="{{ src }}">{{ src }}</a> {% endfor %}</p>{% endif %}
+    {% endfor %}
+  </div>
+
+  <div class="section">
+    <h2>报案材料（交给警方）</h2>
+    <ul>{% for item in disposition.reporting.details_to_prepare %}<li>{{ item }}</li>{% endfor %}</ul>
+  </div>
+
+  <div class="section">
+    <h2>银行 / 支付机构材料（查询与止付）</h2>
+    <ul>
+      <li>开户机构与卡号：请出示原始银行卡/支付账户凭证（本报告已脱敏，不含完整卡号）。</li>
+      {% for item in disposition.confirmed_facts %}
+        {% if item.label in ('转账时间','转账金额','支付渠道') %}<li>{{ item.label }}：{{ item.value }}</li>{% endif %}
+      {% endfor %}
+      <li>请求事项：查询该笔交易的收款账户/商户信息，并按机构流程申请紧急止付、挂失或冻结。</li>
+      <li>说明：止付与追回由银行和公安机关处理，本报告不构成任何保证。</li>
+    </ul>
+  </div>
+
+  <div class="section">
+    <h2>下一步</h2>
+    <ol>{% for step in disposition.next_steps %}<li>{{ step }}</li>{% endfor %}</ol>
+  </div>
+
+  <div class="footer muted">
+    <p>本报告由受控 Agent 与确定性规则生成，证据文本已脱敏；不能替代警方、银行或医疗机构的判断。</p>
+    <p>案件状态：{{ status }} · 规划 {{ metrics.planner_calls }} 次 · 工具 {{ metrics.tool_calls }} 次 · 工具错误 {{ metrics.tool_errors }} 次</p>
+  </div>
+</body>
+</html>

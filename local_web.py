@@ -10,6 +10,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
+import io
+import subprocess
+import tempfile
+from datetime import datetime
 from werkzeug.datastructures import FileStorage
 from urllib.parse import urlsplit
 
@@ -22,7 +26,7 @@ from jinjing.boundary.url_sandbox import submit_urlscan_private
 
 
 app = Flask(__name__)
-APP_BUILD = "2026-12-07.11"  # 用于确认浏览器看到的是新代码，而不是旧进程
+APP_BUILD = "2026-12-07.12"  # 用于确认浏览器看到的是新代码，而不是旧进程
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 _agent = None
 _agent_lock = threading.Lock()
@@ -383,6 +387,77 @@ def investigate_job(case_id):
 @app.get("/chat")
 def chat():
     return render_template("chat.html", build=APP_BUILD)
+
+
+EDGE_CANDIDATES = (
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+)
+
+
+def _find_browser() -> str | None:
+    from pathlib import Path as _Path
+    return next((path for path in EDGE_CANDIDATES if _Path(path).is_file()), None)
+
+
+def _html_to_pdf(html: str) -> bytes:
+    """用本机 Edge/Chrome 无头模式把 HTML 打成 PDF。
+
+    选浏览器而不是 reportlab：中文排版、表格分页、CSS 都由浏览器处理，
+    不需要额外依赖，也不会在服务器上引入字体路径问题。
+    """
+    browser = _find_browser()
+    if browser is None:
+        raise RuntimeError("no headless browser found")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        html_path = root / "report.html"
+        pdf_path = root / "report.pdf"
+        html_path.write_text(html, encoding="utf-8")
+        subprocess.run([
+            browser, "--headless=new", "--disable-gpu", "--no-first-run",
+            "--no-default-browser-check", f"--user-data-dir={root / 'profile'}",
+            "--no-pdf-header-footer", f"--print-to-pdf={pdf_path}", html_path.as_uri(),
+        ], check=True, capture_output=True, timeout=90)
+        if not pdf_path.is_file():
+            raise RuntimeError("browser did not produce a PDF")
+        return pdf_path.read_bytes()
+
+
+@app.get("/api/cases/<case_id>/report.pdf")
+def report_pdf(case_id):
+    """面向用户的 PDF 报告：结论、事实、证据、处置与材料清单。"""
+    try:
+        manifest = load_case(case_id)
+    except (FileNotFoundError, OSError):
+        abort(404)
+    report_path = BASE_DIR / case_id / "investigation.json"
+    if not report_path.exists():
+        abort(404)
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    from jinjing.core.disposition import build_disposition
+    disposition = report.get("disposition") or build_disposition(manifest, report)
+    severity = str(disposition.get("severity", "UNKNOWN"))
+    severity_class = ("high" if severity in {"HIGH", "CRITICAL"}
+                      else "medium" if severity == "MEDIUM" else "low")
+    evidence = [{"id": fact.get("evidence_id", ""), "type": fact.get("type", ""),
+                 "time": fact.get("at_ms", fact.get("start_ms", "")),
+                 "text": str(fact.get("text", ""))[:160]}
+                for fact in manifest.get("observations", [])[:40]]
+    html = render_template("report_pdf.html", case_id=case_id,
+                           generated_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
+                           status=report.get("status", "UNKNOWN"),
+                           disposition=disposition, severity_class=severity_class,
+                           similar_cases=report.get("similar_cases", []),
+                           evidence=evidence, metrics=report.get("metrics", {}))
+    try:
+        data = _html_to_pdf(html)
+    except Exception as exc:  # noqa: BLE001 - 浏览器不可用时明确报错
+        app.logger.exception("PDF render failed")
+        return jsonify({"error": "PDF render failed", "reason": type(exc).__name__}), 503
+    return send_file(io.BytesIO(data), mimetype="application/pdf", as_attachment=True,
+                     download_name=f"反诈报告_{case_id[:8]}.pdf")
 
 
 @app.get("/api/cases/<case_id>/materials")

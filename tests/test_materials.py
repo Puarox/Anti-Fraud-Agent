@@ -48,6 +48,22 @@ class MaterialsTest(unittest.TestCase):
                 self.assertEqual(md.status_code, 200)
                 self.assertIn("attachment", md.headers["Content-Disposition"])
 
+    def test_pdf_route(self):
+        import jinjing.intake.cases as cases_mod
+        import local_web as lw
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            with patch.object(cases_mod, "BASE_DIR", base), patch.object(lw, "BASE_DIR", base):
+                case = cases_mod.create_case("三天前银行卡转账3000元")
+                (base / case["case_id"] / "investigation.json").write_text(
+                    json.dumps({"fraud_risk": {"level": "UNKNOWN"}, "status": "COMPLETED"}),
+                    encoding="utf-8")
+                with patch.object(lw, "_html_to_pdf", return_value=b"%PDF-1.4 fake"):
+                    response = lw.app.test_client().get(f"/api/cases/{case['case_id']}/report.pdf")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.mimetype, "application/pdf")
+                self.assertIn("attachment", response.headers["Content-Disposition"])
+
 
 if __name__ == "__main__":
     unittest.main()
