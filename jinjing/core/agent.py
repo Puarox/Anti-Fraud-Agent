@@ -582,13 +582,17 @@ class Investigator:
                 case_id = str(hit.get("doc_id") or "")
                 if not case_id or case_id in found:
                     continue
-                summary = re.sub(r"^这是一个诈骗案例[。.]?\s*", "", hit.get("summary") or "")
+                raw = hit.get("summary") or ""
+                # 案例原文是结构化模板；界面只展示“诈骗过程”段落，避免把类型/人群/场景的标签堆在列表里。
+                process = re.search(r"诈骗过程[:：](.*)", raw, re.S)
+                summary = process.group(1) if process else raw
+                summary = re.sub(r"^这是一个诈骗案例[。.]?\s*", "", summary)
                 summary = re.sub(r"^案例标题：.*?\n", "", summary)
                 summary = re.sub(r"\s+", " ", summary).strip()
                 found[case_id] = {
                     "case_id": case_id,
                     "title": hit.get("title") or f"案例 {case_id[:8]}",
-                    "summary": summary[:160],
+                    "summary": summary[:96],
                     "source_url": hit.get("source_url") or "",
                     "score": hit.get("score"),
                 }
