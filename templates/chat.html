@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>金睛鉴诈 · 对话调查</title>
+<style>
+  :root{
+    --bg:#ffffff; --ink:#1f2328; --muted:#6b7280; --line:#e6e4e0;
+    --soft:#f7f6f3; --accent:#b4552d; --accent-soft:#f6ece7;
+    --ok:#2f7d5a; --warn:#a8621c; --bad:#b23b3b;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:15px/1.65 ui-sans-serif,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif}
+  .app{display:flex;flex-direction:column;height:100%}
+  header{height:52px;border-bottom:1px solid var(--line);display:flex;align-items:center;
+    gap:10px;padding:0 20px;position:sticky;top:0;background:rgba(255,255,255,.92);backdrop-filter:blur(6px);z-index:5}
+  .brand{font-weight:650;letter-spacing:.2px}
+  .brand span{color:var(--accent)}
+  .status{margin-left:6px;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
+  .dot{width:6px;height:6px;border-radius:50%;background:#c9c7c2}
+  .dot.on{background:var(--ok)}
+  header a{margin-left:auto;font-size:13px;color:var(--muted);text-decoration:none}
+  header a:hover{color:var(--ink)}
+
+  main{flex:1;overflow-y:auto;scroll-behavior:smooth}
+  .col{max-width:760px;margin:0 auto;padding:28px 24px 140px}
+
+  .msg{display:flex;gap:12px;margin:0 0 26px}
+  .msg.user{justify-content:flex-end}
+  .bubble{background:var(--soft);border-radius:16px;padding:10px 14px;max-width:82%;white-space:pre-wrap;word-break:break-word}
+  .who{font-size:11px;color:var(--muted);letter-spacing:.4px;margin-bottom:4px;text-transform:uppercase}
+  .assistant{flex-direction:column;gap:0}
+  .assistant .body{max-width:100%}
+  .assistant .body p{margin:0 0 8px}
+
+  .trace{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:10px 0;background:#fcfcfb}
+  .trace .row{display:flex;gap:8px;font:12.5px/1.7 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--muted)}
+  .trace .row b{color:var(--ink);font-weight:600;min-width:64px}
+  .trace .row .act{color:var(--accent)}
+  .stage{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:8px;margin:6px 0}
+  .spinner{width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .blink::after{content:"▍";animation:blink 1s steps(1) infinite;margin-left:2px}
+  @keyframes blink{50%{opacity:0}}
+
+  .card{border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin:12px 0;background:#fff}
+  .card h4{margin:0 0 8px;font-size:13px;letter-spacing:.4px;color:var(--muted);font-weight:600}
+  .risk{display:inline-flex;align-items:center;gap:8px;font-weight:650}
+  .badge{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+  .badge.high{color:var(--bad);border-color:#eccaca;background:#fdf1f1}
+  .badge.medium{color:var(--warn);border-color:#ecdcc6;background:#fdf7ee}
+  .badge.low{color:var(--ok);border-color:#cfe3d8;background:#f1f8f4}
+  .kv{display:flex;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+  .kv span b{color:var(--ink);font-weight:600}
+  ul.hits{margin:6px 0 0;padding-left:18px;font-size:13.5px;color:#374151}
+  ul.hits li{margin:2px 0}
+  .actions{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
+  .btn{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:10px;
+    padding:7px 12px;font-size:13px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+  .btn:hover{background:var(--soft)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.primary:hover{filter:brightness(.95)}
+  .err{color:var(--bad);font-size:13.5px}
+
+  footer{position:sticky;bottom:0;background:linear-gradient(180deg,rgba(255,255,255,0),#fff 26%);padding:8px 0 22px}
+  .composer{max-width:760px;margin:0 auto;padding:0 24px}
+  .box{border:1px solid var(--line);border-radius:16px;background:#fff;padding:10px 10px 8px 12px;
+    box-shadow:0 6px 24px rgba(31,35,40,.06);transition:border-color .15s}
+  .box:focus-within{border-color:#cfc9c1}
+  textarea{width:100%;border:0;outline:0;resize:none;font:inherit;line-height:1.6;max-height:180px;padding:4px 2px;background:transparent}
+  .row{display:flex;align-items:center;gap:8px;margin-top:6px}
+  .icon{border:1px solid var(--line);background:#fff;width:32px;height:32px;border-radius:9px;cursor:pointer;
+    display:grid;place-items:center;color:var(--muted)}
+  .icon:hover{background:var(--soft);color:var(--ink)}
+  .send{margin-left:auto;width:34px;height:34px;border-radius:9px;border:0;background:var(--accent);color:#fff;cursor:pointer;
+    display:grid;place-items:center}
+  .send:disabled{opacity:.4;cursor:default}
+  .hint{font-size:12px;color:var(--muted);margin:8px 2px 0;display:flex;justify-content:space-between}
+  .chip{display:inline-flex;align-items:center;gap:8px;background:var(--soft);border:1px solid var(--line);
+    border-radius:10px;padding:5px 9px;font-size:12.5px;margin:0 0 8px;color:#374151}
+  .chip button{border:0;background:none;cursor:pointer;color:var(--muted);font-size:14px;line-height:1}
+  .drop{position:fixed;inset:0;background:rgba(180,85,45,.06);border:2px dashed var(--accent);display:none;
+    align-items:center;justify-content:center;font-size:15px;color:var(--accent);z-index:20}
+  .drop.on{display:flex}
+  @media (max-width:640px){.col{padding:20px 16px 150px}.composer{padding:0 12px}}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">金睛<span>鉴诈</span></div>
+    <div class="status"><span class="dot" id="dot"></span><span id="state">就绪</span></div>
+    <a href="/">经典工作台 →</a>
+  </header>
+
+  <main id="scroll">
+    <div class="col" id="feed">
+      <div class="msg assistant">
+        <div class="body">
+          <p>把你收到的可疑线索贴进来，或者上传聊天截图 / 录音 / 短视频。</p>
+          <p style="color:var(--muted);font-size:13.5px">本地处理：先做 OCR、语音转写和隐私脱敏，再由 Agent 决定下一步查什么。证据不足时它会反问你。</p>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="composer">
+      <div class="box">
+        <div id="chipWrap"></div>
+        <textarea id="text" rows="1" placeholder="描述线索，或拖入文件…（Enter 发送，Shift+Enter 换行）"></textarea>
+        <div class="row">
+          <button class="icon" id="pick" title="上传图片 / 音频 / 视频">＋</button>
+          <input type="file" id="file" hidden accept="image/*,audio/*,video/*">
+          <button class="send" id="send" title="发送">↑</button>
+        </div>
+      </div>
+      <div class="hint"><span>证据只在本地留档</span><span id="meta"></span></div>
+    </div>
+  </footer>
+</div>
+<div class="drop" id="drop">松开以上传文件</div>
+
+<script>
+const feed = document.getElementById('feed');
+const scroller = document.getElementById('scroll');
+const ta = document.getElementById('text');
+const sendBtn = document.getElementById('send');
+const pick = document.getElementById('pick');
+const fileInput = document.getElementById('file');
+const chipWrap = document.getElementById('chipWrap');
+const stateEl = document.getElementById('state');
+const dot = document.getElementById('dot');
+const metaEl = document.getElementById('meta');
+const dropEl = document.getElementById('drop');
+
+let file = null;
+let busy = false;
+let caseId = null;
+let needInput = false;
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const scrollBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function setState(t, on) { stateEl.textContent = t; dot.classList.toggle('on', !!on); }
+
+ta.addEventListener('input', () => {
+  ta.style.height = 'auto';
+  ta.style.height = Math.min(ta.scrollHeight, 180) + 'px';
+  sendBtn.disabled = busy || (!ta.value.trim() && !file);
+});
+ta.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+});
+sendBtn.onclick = send;
+pick.onclick = () => fileInput.click();
+fileInput.onchange = () => { if (fileInput.files[0]) setFile(fileInput.files[0]); };
+
+function setFile(f) {
+  file = f;
+  chipWrap.innerHTML = `<div class="chip">${esc(f.name)} · ${(f.size/1024/1024).toFixed(2)} MB
+    <button title="移除">×</button></div>`;
+  chipWrap.querySelector('button').onclick = () => { file = null; fileInput.value = ''; chipWrap.innerHTML = ''; sync(); };
+  sync();
+}
+function sync() { sendBtn.disabled = busy || (!ta.value.trim() && !file); }
+
+['dragenter','dragover'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); dropEl.classList.add('on'); }));
+['dragleave','drop'].forEach(ev => document.addEventListener(ev, e => {
+  if (ev === 'drop') e.preventDefault();
+  if (e.target === dropEl || ev === 'drop') dropEl.classList.remove('on');
+}));
+document.addEventListener('drop', e => {
+  const f = e.dataTransfer?.files?.[0];
+  if (f) setFile(f);
+});
+
+function addUser(text, name) {
+  const div = document.createElement('div');
+  div.className = 'msg user';
+  div.innerHTML = `<div><div class="bubble">${esc(text)}</div>
+    ${name ? `<div style="font-size:12px;color:var(--muted);text-align:right;margin-top:4px">附件：${esc(name)}</div>` : ''}</div>`;
+  feed.appendChild(div); scrollBottom();
+}
+
+function addAssistantShell() {
+  const div = document.createElement('div');
+  div.className = 'msg assistant';
+  div.innerHTML = `<div class="body">
+      <div class="stage"><span class="spinner"></span><span class="stext">正在接收线索…</span></div>
+      <div class="trace" hidden></div>
+    </div>`;
+  feed.appendChild(div); scrollBottom();
+  return div;
+}
+
+async function poll(jobId, shell, label) {
+  const trace = shell.querySelector('.trace');
+  const stext = shell.querySelector('.stext');
+  let lastCount = 0;
+  for (let i = 0; i < 300; i++) {
+    await sleep(1200);
+    const r = await fetch(`/api/jobs/${jobId}`);
+    if (!r.ok) throw new Error(`job ${r.status}`);
+    const j = await r.json();
+    stext.textContent = `${label} · ${j.stage || j.status}`;
+    const items = j.trace || [];
+    if (items.length !== lastCount) {
+      trace.hidden = false;
+      trace.innerHTML = items.map(t => {
+        const kind = t.kind || (t.tool ? 'tool' : 'plan');
+        const act = t.action || t.tool || '';
+        const msg = (t.summary || t.query || t.reason || '').slice(0, 80);
+        const ms = t.latency_ms != null ? ` · ${t.latency_ms}ms` : '';
+        return `<div class="row"><b>${esc(kind)}</b><span class="act">${esc(act)}</span><span>${esc(msg)}${ms}</span></div>`;
+      }).join('');
+      lastCount = items.length;
+      scrollBottom();
+    }
+    if (j.status === 'DONE') return j;
+    if (j.status === 'ERROR') throw new Error(j.error || 'job failed');
+  }
+  throw new Error('timeout');
+}
+
+async function send() {
+  if (busy) return;
+  const text = ta.value.trim();
+  if (!text && !file) return;
+
+  busy = true; sync();
+  addUser(text || `（附件：${file.name}）`, file ? file.name : null);
+  ta.value = ''; ta.style.height = 'auto';
+
+  const shell = addAssistantShell();
+  const stext = shell.querySelector('.stext');
+  setState('处理中', true);
+
+  try {
+    let data;
+    if (needInput && caseId) {
+      // 补问：把这句话作为事实追加到案件，再续跑同一个 Checkpoint
+      const r = await fetch(`/api/cases/${caseId}/reply`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text})
+      });
+      if (!r.ok) throw new Error(await r.text());
+      needInput = false;
+      data = {case_id: caseId};
+      stext.textContent = '已记录补充信息，继续调查…';
+    } else {
+      const fd = new FormData();
+      if (text) fd.append('text', text);
+      if (file) fd.append('media', file);
+      stext.textContent = '正在提取证据（OCR / 转写 / 脱敏）…';
+      const r = await fetch('/api/jobs', {method: 'POST', body: fd});
+      if (!r.ok) throw new Error((await r.json()).error || '提交失败');
+      const job = await r.json();
+      const done = await poll(job.job_id, shell, '取证');
+      data = {case_id: done.case_id};
+    }
+
+    caseId = data.case_id;
+    file = null; fileInput.value = ''; chipWrap.innerHTML = ''; sync();
+
+    stext.textContent = 'Agent 正在规划…';
+    const jr = await fetch(`/api/cases/${caseId}/investigation-job`, {method: 'POST'});
+    if (!jr.ok) throw new Error('无法启动调查');
+    const job2 = await jr.json();
+    await poll(job2.job_id, shell, '调查');
+
+    await renderResult(caseId, shell);
+    setState('就绪', false);
+  } catch (e) {
+    shell.querySelector('.stage').innerHTML = `<span class="err">出错了：${esc(e.message)}</span>`;
+    setState('出错', false);
+  } finally {
+    busy = false; sync(); ta.focus();
+  }
+}
+
+async function renderResult(id, shell) {
+  const [manifestRes, reportRes] = await Promise.all([
+    fetch(`/api/cases/${id}`),
+    fetch(`/api/cases/${id}/report.json`)
+  ]);
+  const manifest = manifestRes.ok ? await manifestRes.json() : {};
+  const report = reportRes.ok ? await reportRes.json() : {};
+  const risk = report.fraud_risk || {};
+  const m = report.metrics || {};
+  const hits = risk.supported_hits || [];
+  const level = (risk.level || 'UNKNOWN').toUpperCase();
+  const cls = level === 'HIGH' || level === 'CRITICAL' ? 'high' : level === 'MEDIUM' ? 'medium' : level === 'LOW' ? 'low' : '';
+  const question = report.open_question;
+
+  if (question) needInput = true;
+
+  const body = shell.querySelector('.body');
+  shell.querySelector('.stage').remove();
+  const card = document.createElement('div');
+  card.innerHTML = `
+    <div class="card">
+      <h4>调查结论</h4>
+      <div class="risk">风险等级 <span class="badge ${cls}">${esc(level)}</span></div>
+      <div class="kv" style="margin-top:10px">
+        <span>状态 <b>${esc(report.status || '—')}</b></span>
+        <span>规划 <b>${m.planner_calls ?? 0}</b> 次</span>
+        <span>工具 <b>${m.tool_calls ?? 0}</b> 次</span>
+        <span>错误 <b>${m.tool_errors ?? 0}</b></span>
+      </div>
+      ${hits.length ? `<ul class="hits">${hits.slice(0,4).map(h =>
+        `<li>${esc(h.label || h.rule || h.reason || '规则命中')} <span style="color:var(--muted)">(${(h.evidence_ids||[]).join(', ')})</span></li>`).join('')}</ul>`
+        : `<p style="color:var(--muted);font-size:13.5px;margin:8px 0 0">没有命中确定性规则；这不等于线索安全。</p>`}
+      ${question ? `<p style="margin:12px 0 0;padding:10px 12px;background:var(--accent-soft);border-radius:10px">
+        需要你补充：<b>${esc(question)}</b><br><span style="color:var(--muted);font-size:13px">直接在下面回复即可，案件会从断点继续。</span></p>` : ''}
+      <div class="actions">
+        <a class="btn" href="/cases/${id}" target="_blank">查看完整轨迹</a>
+        <a class="btn" href="/api/cases/${id}/report" target="_blank">下载报告</a>
+      </div>
+    </div>`;
+  body.appendChild(card);
+  if (manifest.case_id) metaEl.textContent = `案件 ${manifest.case_id.slice(0, 8)}`;
+  scrollBottom();
+  if (question) { ta.placeholder = '补充事实后发送…'; ta.focus(); }
+}
+
+sync(); ta.focus();
+</script>
+</body>
+</html>

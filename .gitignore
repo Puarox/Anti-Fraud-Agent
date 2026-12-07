@@ -3,6 +3,7 @@
 **/.idea/
 **/local_cases/
 **/chroma_db/
+/data/
 **/embedding_cache.json
 models/
 .env
@@ -10,3 +11,6 @@ models/
 
 # Local screenshot contains an absolute workstation model path; do not publish it.
 docs/assets/agent-investigation-trace.png
+
+# 演示脚本输出（含本地案件编号）
+tmp_ref/
