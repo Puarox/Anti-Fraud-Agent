@@ -115,8 +115,15 @@ def _save_case(manifest: dict, redactor: Redactor, case_dir: Path) -> dict:
     from .rules import evaluate_rules
     manifest["risk_indicators"] = evaluate_rules(manifest["observations"])
     combined = " ".join(item.get("text", "") for item in manifest["observations"])
+    # 带协议的网址原样保留；裸域名（如 27PG.com）补 https:// 后再作为候选，
+    # 否则用户只写域名时 known_urls 为空，CHECK_URL 根本不会被提供。
     urls = re.findall(r"https?://[^\s，。；;]+", combined)
-    manifest["url_candidates"] = list(dict.fromkeys(urls[:5]))
+    bare = re.findall(
+        r"(?<![\w.-])((?:[A-Za-z0-9-]+\.)+(?:com|cn|net|org|io|top|xyz|vip|cc|me|site|online|"
+        r"shop|club|app|info|biz|co|tv|ws|bet|icu|fun|live|store|tech|link|pro|asia|la|hk|tw))"
+        r"((?:/[^\s，。；;]*)?)", combined, re.I)
+    normalized = [f"https://{domain.lower()}{path}" for domain, path in bare]
+    manifest["url_candidates"] = list(dict.fromkeys(urls + normalized))[:5]
     # Retrieval and reputation/static URL checks are dispatched only when the Agent chooses them.
     manifest["knowledge"] = {"mode": "AGENT_ON_DEMAND", "results": []}
     manifest["url_checks"] = []
