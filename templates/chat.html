@@ -292,6 +292,17 @@ async function send() {
   }
 }
 
+function renderWebResults(items) {
+  if (!items || !items.length) return '';
+  const lis = items.map(item => `<li style="margin:6px 0">
+      <a href="${esc(item.url)}" target="_blank" rel="noopener" style="color:var(--accent)">${esc(item.title || item.url)}</a>
+      <div style="color:#4b5563;font-size:13px">${esc(item.snippet || '')}</div></li>`).join('');
+  return `<div style="margin-top:12px"><h4 style="margin:0 0 6px">公开网页核实</h4>
+      <ul class="hits" style="margin:0;padding-left:18px">${lis}</ul>
+      <div style="font-size:12px;color:var(--muted);margin-top:6px">来自第三方网页，仅作线索，不能作为事实或法律依据。</div>
+    </div>`;
+}
+
 function renderSimilarCases(items) {
   if (!items || !items.length) return '';
   const lis = items.map(c => {
@@ -376,6 +387,7 @@ async function renderResult(id, shell) {
       ${hits.length ? `<ul class="hits">${hits.slice(0,4).map(h =>
         `<li>${esc(h.label || h.rule || h.reason || '规则命中')} <span style="color:var(--muted)">(${(h.evidence_ids||[]).join(', ')})</span></li>`).join('')}</ul>`
         : `<p style="color:var(--muted);font-size:13.5px;margin:8px 0 0">规则未命中${modelRisk && modelLevel && modelLevel !== 'UNKNOWN' ? `；模型评估为 ${esc(modelLevel)}（补充判断）` : '，这不等于线索安全'}。</p>`}
+      ${renderWebResults(report.web_results)}
       ${renderSimilarCases(report.similar_cases)}
       ${renderDisposition(report.disposition)}
       ${report.status === 'COMPLETED' ? `

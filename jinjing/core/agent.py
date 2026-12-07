@@ -566,6 +566,16 @@ class Investigator:
         return event
 
     @staticmethod
+    def _web_results(observations: list[dict[str, Any]], limit: int = 5) -> list[dict[str, Any]]:
+        """提取 WEB_SEARCH 的公开网页结果，供报告和界面单独展示。"""
+        for observation in reversed(observations):
+            if observation.get("tool") == "WEB_SEARCH" and observation.get("status") == "HIT":
+                return [{"title": item.get("title", ""), "url": item.get("url", ""),
+                         "snippet": (item.get("snippet") or "")[:160]}
+                        for item in (observation.get("result") or {}).get("results", [])[:limit]]
+        return []
+
+    @staticmethod
     def _similar_cases(observations: list[dict[str, Any]], limit: int = 5) -> list[dict[str, Any]]:
         """从 SEARCH_KNOWLEDGE 回执里提取历史相似案例，供报告和界面单独展示。
 
@@ -664,6 +674,7 @@ class Investigator:
             "budget_used": state.get("budget_used", 0),
             "metrics": metrics,
             "similar_cases": self._similar_cases(observations),
+            "web_results": self._web_results(observations),
         }
         try:
             # 最终处理结果：确认事实、仍缺事实、建议动作与后续步骤，全部由确定性代码生成。

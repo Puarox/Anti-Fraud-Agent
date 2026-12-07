@@ -35,6 +35,7 @@ SYSTEM_PROMPT = (
     '{"action":"工具名","query":"查询或补问","hypothesis":"待核实假设","reason":"为何此时做这一步"}。'
     "action只能从给定列表选择。"
     "工具说明：SEARCH_KNOWLEDGE=检索已复核知识；CHECK_URL=核验案件中真实出现的网址；"
+    "WEB_SEARCH=检索公开网页核实平台/域名/话术；结果只是线索，不能当事实；"
     "REVIEW_FORENSICS=仅在选择后本机运行媒体来源、质量和可用实验信号；BUILD_EVIDENCE_TIMELINE=按时间整理证据；"
     "CHECK_EVIDENCE_GAPS=发现尚未确认的关键事实；VERIFY_EVIDENCE_CHAIN=检查证据编号引用；"
     "GET_RESPONSE_PLAYBOOK=针对疑似诈骗给出带官方出处的条件式止损建议；"

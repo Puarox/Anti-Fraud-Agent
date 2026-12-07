@@ -77,6 +77,27 @@ def _knowledge(state: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any
                             if result.get("mode") == "BM25_ONLY" else [])}
 
 
+def _search_available(state: dict[str, Any]) -> bool:
+    """搜索工具只在“有事实 + 配了 key + 未被显式关闭”时对 Planner 可见。"""
+    if not state.get("facts"):
+        return False
+    from ..boundary.web_search import get_search
+    return get_search().available
+
+
+def _web_search(state: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any]:
+    """用已脱敏的查询检索公开网页，用于核实平台、域名或话术。"""
+    from ..boundary.web_search import get_search
+    query = decision.get("query", "").strip() or " ".join(
+        fact.get("text", "") for fact in state.get("facts", []))[:200]
+    result = get_search().search(query)
+    return {"status": result.get("status", "UNKNOWN"), "source": "tavily_web_search",
+            "source_version": "web-search-v1", "result": result,
+            "evidence_ids": [fact.get("evidence_id") for fact in state.get("facts", [])
+                             if fact.get("evidence_id")],
+            "limitations": result.get("limitations", [])}
+
+
 def _check_url(state: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any]:
     """核验案件中真实出现过的 URL；未观察到的 URL 直接拒绝，避免规划器凭空访问。"""
     url = decision.get("query", "").strip()
@@ -246,6 +267,13 @@ def default_tool_registry() -> dict[str, InvestigationTool]:
             lambda state: bool(state.get("known_urls")), _check_url,
             lambda result: (f"网址状态：{result.get('result', {}).get('status', result.get('status', 'UNKNOWN'))}；"
                             f"本地预检：{result.get('result', {}).get('static_preflight', {}).get('status', 'UNKNOWN')}", [])),
+        "WEB_SEARCH": InvestigationTool(
+            "WEB_SEARCH", "Search public web pages to verify a platform, domain or claim; results are leads only.",
+            "A short query grounded in observed case facts.", "read_only",
+            _search_available, _web_search,
+            _summary("检索公开网页",
+                     lambda result: [item.get("title", "") for item in
+                                     result.get("result", {}).get("results", [])[:3]])),
         "REVIEW_FORENSICS": InvestigationTool(
             "REVIEW_FORENSICS", "On demand, inspect local media provenance, technical quality and available experimental signals.",
             "The case's local original media and sampled frames.", "local_compute",
