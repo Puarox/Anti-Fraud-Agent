@@ -22,7 +22,7 @@ from jinjing.boundary.url_sandbox import submit_urlscan_private
 
 
 app = Flask(__name__)
-APP_BUILD = "2026-12-07.10"  # 用于确认浏览器看到的是新代码，而不是旧进程
+APP_BUILD = "2026-12-07.11"  # 用于确认浏览器看到的是新代码，而不是旧进程
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 _agent = None
 _agent_lock = threading.Lock()
@@ -383,6 +383,39 @@ def investigate_job(case_id):
 @app.get("/chat")
 def chat():
     return render_template("chat.html", build=APP_BUILD)
+
+
+@app.get("/api/cases/<case_id>/materials")
+def materials_json(case_id):
+    """结束调查后的材料合集（JSON），供前端或外部脚本取用。"""
+    try:
+        manifest = load_case(case_id)
+    except (FileNotFoundError, OSError):
+        abort(404)
+    report_path = BASE_DIR / case_id / "investigation.json"
+    if not report_path.exists():
+        abort(404)
+    from jinjing.core.materials import build_materials
+    return jsonify(build_materials(manifest, json.loads(report_path.read_text(encoding="utf-8"))))
+
+
+@app.get("/api/cases/<case_id>/materials.md")
+def materials_markdown(case_id):
+    """同上的 Markdown 下载版，直接作为报案/银行材料草稿。"""
+    try:
+        manifest = load_case(case_id)
+    except (FileNotFoundError, OSError):
+        abort(404)
+    report_path = BASE_DIR / case_id / "investigation.json"
+    if not report_path.exists():
+        abort(404)
+    from jinjing.core.materials import build_materials
+    bundle = build_materials(manifest, json.loads(report_path.read_text(encoding="utf-8")))
+    from urllib.parse import quote
+    filename = quote(bundle["filename"])
+    return app.response_class(
+        bundle["markdown"], mimetype="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"})
 
 
 @app.get("/api/cases/<case_id>/report.json")
