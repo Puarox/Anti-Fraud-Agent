@@ -565,6 +565,36 @@ class Investigator:
             event["summary"] = observation.get("reason", "工具返回观察")
         return event
 
+    @staticmethod
+    def _similar_cases(observations: list[dict[str, Any]], limit: int = 5) -> list[dict[str, Any]]:
+        """从 SEARCH_KNOWLEDGE 回执里提取历史相似案例，供报告和界面单独展示。
+
+        只取 dimension == "cases" 的结果；知识卡属于“依据”，不是“相似案件”，
+        混在一起会让用户以为这些案件和本案同源。
+        """
+        found: dict[str, dict[str, Any]] = {}
+        for observation in observations:
+            if observation.get("tool") != "SEARCH_KNOWLEDGE":
+                continue
+            for hit in (observation.get("result") or {}).get("results", []):
+                if hit.get("dimension") != "cases":
+                    continue
+                case_id = str(hit.get("doc_id") or "")
+                if not case_id or case_id in found:
+                    continue
+                summary = re.sub(r"^这是一个诈骗案例[。.]?\s*", "", hit.get("summary") or "")
+                summary = re.sub(r"^案例标题：.*?
+", "", summary)
+                summary = re.sub(r"\s+", " ", summary).strip()
+                found[case_id] = {
+                    "case_id": case_id,
+                    "title": hit.get("title") or f"案例 {case_id[:8]}",
+                    "summary": summary[:160],
+                    "source_url": hit.get("source_url") or "",
+                    "score": hit.get("score"),
+                }
+        return sorted(found.values(), key=lambda item: item.get("score") or 0, reverse=True)[:limit]
+
     def _report(self, state: InvestigationState) -> dict[str, Any]:
         """汇总最终报告；这是图中所有路径唯一的收尾节点。
 
@@ -630,6 +660,7 @@ class Investigator:
             "trace": state.get("trace", []),
             "budget_used": state.get("budget_used", 0),
             "metrics": metrics,
+            "similar_cases": self._similar_cases(observations),
         }
         try:
             # 最终处理结果：确认事实、仍缺事实、建议动作与后续步骤，全部由确定性代码生成。
