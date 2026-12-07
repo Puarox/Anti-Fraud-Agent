@@ -39,6 +39,10 @@ _MATERIAL_FACTS = [
 ]
 
 
+# 供上层判断"模型是不是在重复问已经回答过的事实"。
+MATERIAL_FACT_MARKERS = {field: markers for field, markers, _ in _MATERIAL_FACTS}
+
+
 def check_evidence_gaps(facts: list[dict], media_type: str) -> dict:
     """Suggest material follow-up questions without treating missing facts as negative."""
     text = "\n".join(str(item.get("text", "")) for item in facts).casefold()

@@ -51,6 +51,7 @@ SYSTEM_PROMPT = (
     "若网址未知不可检查网址；媒体伪造分数不能当作真伪结论。"
     "如果需要改变决策但缺少事实，ASK_USER补问，问题要具体可答，不要复述用户原话。"
     "用户在补充事实里已经回答过的内容视为已知，不要重复提问；只追问尚未回答的部分。"
+    "补问要结合 qa_pairs 里已有的问答继续推进，可以引用用户刚说的事实（例如\"你提到三天前用银行卡转账\"）。"
     "证据足够或工具不可用时FINISH。"
 )
 
@@ -105,6 +106,7 @@ def build_messages(view: dict[str, Any]) -> tuple[str, str]:
                                      for d in view.get("previous_decisions", [])[-3:]]
     compact["asked_questions"] = [d.get("query") for d in view.get("previous_decisions", [])
                                   if d.get("action") == "ASK_USER" and d.get("query")]
+    compact["qa_pairs"] = view.get("qa_pairs", [])
     compact["remaining_tool_calls"] = view.get("remaining_tool_calls", 0)
     user = ("当前案件状态：" + json.dumps(compact, ensure_ascii=False)[:4000]
             + "\naction 只能取：" + " / ".join(allowed))

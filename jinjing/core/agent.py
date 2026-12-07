@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 from ..intake.cases import BASE_DIR
 from ..intake.privacy import assert_redacted
 from ..tools.tool_registry import InvestigationTool, default_tool_registry
-from ..tools.investigation_tools import check_evidence_gaps
+from ..tools.investigation_tools import MATERIAL_FACT_MARKERS, check_evidence_gaps
 from .context import compact_state
 
 
@@ -360,6 +360,7 @@ class Investigator:
             "context_notes": compacted["context_notes"],
             "context_stats": compacted["stats"],
             "previous_decisions": state.get("decisions", [])[-3:],
+            "qa_pairs": self._qa_pairs(state),
             "remaining_tool_calls": self.MAX_TOOLS - state.get("budget_used", 0),
             "available_tools": available,
         }
@@ -431,23 +432,51 @@ class Investigator:
         """归一化问题文本，用于判断"是不是同一个问题"。"""
         return re.sub(r"[\s，。？！?,.!；;：:、]+", "", text or "")
 
-    def _refine_question(self, state: InvestigationState, item: dict[str, Any]) -> dict[str, Any]:
-        """补问问题一律由缺口检查生成，不使用模型措辞。
+    @staticmethod
+    def _qa_pairs(state: InvestigationState) -> list[dict[str, Any]]:
+        """把历史补问和用户的回答配成对，让 Planner 知道哪些问题已经答过。
 
-        为什么不让模型决定问什么：模型会复读、会把两个旧问题拼在一起、
-        也会问已经回答过的事实。缺口检查基于已收集的事实关键词，
-        问题集合会随事实补全而收缩，因此"答了还问"在机制上不会发生。
-        模型只负责决定"现在该不该补问"（选 ASK_USER），不负责措辞。
+        配对规则：第 i 个 ASK_USER 对应第 i 条 user_followup（两者都按时间追加）。
+        没有回答的就是 None——模型可以继续追问，但不应重复已答的问题。
         """
-        gaps = check_evidence_gaps(state.get("facts", []), state.get("media_type", "text"))
+        asks = [d for d in state.get("decisions", []) if d.get("action") == "ASK_USER"]
+        answers = [f for f in state.get("facts", []) if f.get("type") == "user_followup"]
+        pairs = []
+        for index, question in enumerate(asks[-3:]):
+            offset = len(asks) - min(len(asks), 3)
+            answer = answers[offset + index] if offset + index < len(answers) else None
+            pairs.append({"question": question.get("query", ""),
+                          "answer": (answer or {}).get("text", "") if answer else None})
+        return pairs
+
+    def _refine_question(self, state: InvestigationState, item: dict[str, Any]) -> dict[str, Any]:
+        """只在"模型重复问已经回答过的事实"时介入，其余保留模型基于上下文的措辞。
+
+        介入条件：
+        1. 问题与某个已问过的补问完全相同；或
+        2. 问题里的关键词命中一个**已经答过**的材料事实字段（比如已经说过转账，还问是否转账）。
+        介入后换成缺口检查里第一个尚未问过的问题；没有缺口就收尾。
+        """
+        question = str(item.get("query", ""))
+        normalized = self._normalize_question(question)
         asked = {self._normalize_question(d.get("query", ""))
                  for d in state.get("decisions", []) if d.get("action") == "ASK_USER"}
+        gaps = check_evidence_gaps(state.get("facts", []), state.get("media_type", "text"))
+        unknown = set(gaps.get("unknown_fields", []))
+        covered = set(MATERIAL_FACT_MARKERS) - unknown
+
+        reasks_covered = any(
+            field in covered and any(marker in question for marker in MATERIAL_FACT_MARKERS[field])
+            for field in covered
+        )
+        if normalized not in asked and not reasks_covered:
+            return item  # 新问题：保留模型基于当前 view 的措辞
+
         fresh = [q for q in gaps.get("suggested_questions", [])
                  if self._normalize_question(q) not in asked]
         if fresh:
             return {**item, "query": fresh[0],
-                    "reason": "问题由缺口检查生成，只问尚未确认的事实"}
-        # 所有缺口都问过：不再补问，直接收尾生成报告。
+                    "reason": "检测到重复追问已回答的事实，改用缺口检查生成的问题"}
         return {**item, "action": "FINISH", "query": "",
                 "reason": "关键事实已覆盖，停止追问并生成报告"}
 
